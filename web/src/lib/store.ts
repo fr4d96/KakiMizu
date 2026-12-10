@@ -1,0 +1,199 @@
+import { useEffect, useReducer } from 'react';
+
+export type Entry = { id: string; t: number; ml: number };
+
+export type Settings = {
+  goal: number;          // ml per day
+  remind: boolean;       // reminders on/off
+  start: string;         // "08:00"
+  end: string;           // "22:00"
+  interval: number;      // minutes between reminders
+  cups: number[];        // quick-add sizes in ml
+};
+
+export type State = {
+  entries: Record<string, Entry[]>; // keyed by local YYYY-MM-DD
+  settings: Settings;
+};
+
+export type Action =
+  | { type: 'add'; ml: number; day: string }
+  | { type: 'remove'; id: string; day: string }
+  | { type: 'settings'; patch: Partial<Settings> }
+  | { type: 'reset' }
+  | { type: 'replace'; state: State };
+
+const KEY = 'mizu.v1';
+
+export const defaultSettings: Settings = {
+  goal: 2000,
+  remind: false,
+  start: '08:00',
+  end: '22:00',
+  interval: 90,
+  cups: [150, 250, 500],
+};
+
+const initial: State = { entries: {}, settings: defaultSettings };
+
+export function dayKey(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function uid(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Strictly validate a stored/imported state. Returns null if anything is off,
+ * so a bad backup is rejected as a whole instead of half-applied.
+ */
+export function parseState(raw: unknown): State | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as { entries?: unknown; settings?: unknown };
+  if (!r.entries || typeof r.entries !== 'object' || Array.isArray(r.entries)) return null;
+  const entries: Record<string, Entry[]> = {};
+  for (const [day, list] of Object.entries(r.entries as Record<string, unknown>)) {
+    if (!DAY_RE.test(day) || !Array.isArray(list)) return null;
+    const out: Entry[] = [];
+    for (const e of list) {
+      if (!e || typeof e !== 'object') return null;
+      const { id, t, ml } = e as Partial<Entry>;
+      if (typeof id !== 'string' || !isNum(t) || !isNum(ml) || ml <= 0 || ml > 10000) return null;
+      out.push({ id, t, ml });
+    }
+    entries[day] = out;
+  }
+  const s = (r.settings && typeof r.settings === 'object' ? r.settings : {}) as Partial<Settings>;
+  const settings: Settings = { ...defaultSettings };
+  if (isNum(s.goal)) settings.goal = s.goal;
+  if (typeof s.remind === 'boolean') settings.remind = s.remind;
+  if (typeof s.start === 'string') settings.start = s.start;
+  if (typeof s.end === 'string') settings.end = s.end;
+  if (isNum(s.interval)) settings.interval = s.interval;
+  if (Array.isArray(s.cups) && s.cups.length && s.cups.every(isNum)) settings.cups = s.cups;
+  return { entries, settings };
+}
+
+/** The raw saved state, as written by useStore (for backups). */
+export function readSaved(): unknown {
+  const raw = localStorage.getItem(KEY);
+  return raw ? JSON.parse(raw) : { entries: {}, settings: defaultSettings };
+}
+
+const REPLACE_EVENT = 'mizu:replace';
+
+/** Swap the whole app state (e.g. from a backup); the mounted store picks it up and saves it. */
+export function replaceState(state: State) {
+  window.dispatchEvent(new CustomEvent<State>(REPLACE_EVENT, { detail: state }));
+}
+
+function load(): State {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return initial;
+    const parsed = JSON.parse(raw) as Partial<State>;
+    return {
+      entries: parsed.entries ?? {},
+      settings: { ...defaultSettings, ...(parsed.settings ?? {}) },
+    };
+  } catch {
+    return initial;
+  }
+}
+
+function reducer(state: State, a: Action): State {
+  switch (a.type) {
+    case 'add': {
+      const list = state.entries[a.day] ?? [];
+      return {
+        ...state,
+        entries: { ...state.entries, [a.day]: [...list, { id: uid(), t: Date.now(), ml: a.ml }] },
+      };
+    }
+    case 'remove': {
+      const list = (state.entries[a.day] ?? []).filter((e) => e.id !== a.id);
+      return { ...state, entries: { ...state.entries, [a.day]: list } };
+    }
+    case 'settings':
+      return { ...state, settings: { ...state.settings, ...a.patch } };
+    case 'replace':
+      return a.state;
+    case 'reset':
+      return { ...initial, settings: { ...state.settings, remind: false } };
+  }
+}
+
+export function useStore() {
+  const [state, dispatch] = useReducer(reducer, undefined, load);
+  useEffect(() => {
+    const on = (e: Event) => dispatch({ type: 'replace', state: (e as CustomEvent<State>).detail });
+    window.addEventListener(REPLACE_EVENT, on);
+    return () => window.removeEventListener(REPLACE_EVENT, on);
+  }, []);
+  useEffect(() => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(state));
+    } catch {
+      /* storage full or unavailable — keep running in memory */
+    }
+  }, [state]);
+  return [state, dispatch] as const;
+}
+
+export function totalFor(state: State, day: string): number {
+  return (state.entries[day] ?? []).reduce((s, e) => s + e.ml, 0);
+}
+
+/** Consecutive days (ending today, or yesterday if today isn't done yet) that hit the goal. */
+export function streak(state: State): number {
+  const goal = state.settings.goal;
+  const d = new Date();
+  let count = 0;
+  if (totalFor(state, dayKey(d)) >= goal) count++;
+  for (let i = 0; i < 3650; i++) {
+    d.setDate(d.getDate() - 1);
+    if (totalFor(state, dayKey(d)) >= goal) count++;
+    else break;
+  }
+  return count;
+}
+
+export function lastNDays(n: number): Date[] {
+  const out: Date[] = [];
+  const d = new Date();
+  for (let i = n - 1; i >= 0; i--) {
+    const x = new Date(d);
+    x.setDate(d.getDate() - i);
+    out.push(x);
+  }
+  return out;
+}
+
+export type Mood = 'sleepy' | 'meh' | 'happy' | 'ecstatic';
+
+export function moodFor(pct: number): Mood {
+  if (pct >= 1) return 'ecstatic';
+  if (pct >= 0.6) return 'happy';
+  if (pct >= 0.25) return 'meh';
+  return 'sleepy';
+}
+
+const lines: Record<Mood, string[]> = {
+  sleepy: ['So… dry… 🥱', 'A tiny sip would wake me up!', 'My fins are crinkly. Water please?', 'Is it bath time yet?'],
+  meh: ['Ooh, that helped!', 'Keep the waves coming 🌊', 'I can almost swim now!', 'Halfway to splashville.'],
+  happy: ['Now we’re floating! ✨', 'Look at me paddle!', 'You’re a hydration hero.', 'Just a few more gulps!'],
+  ecstatic: ['GOAL! I’m glowing! 🎉', 'Best. Day. Ever.', 'Full tank, full heart 💙', 'We did it, partner!'],
+};
+
+export function lineFor(mood: Mood, seed: number): string {
+  const l = lines[mood];
+  return l[Math.abs(seed) % l.length];
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Install the staged KakiMizu build
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mizu-update.sh
+ExecStartPre=-/usr/local/sbin/kakihub-install-cap on
+ExecStopPost=-/usr/local/sbin/kakihub-install-cap off mizu-update.service

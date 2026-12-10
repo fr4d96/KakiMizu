@@ -1,0 +1,11 @@
+node_modules/
+web/dist/
+server/target/
+server/data/
+src-tauri/target/
+src-tauri/gen/
+.env
+web/tsconfig.tsbuildinfo
+.DS_Store
+.claude/settings.local.json
+.claude/worktrees/

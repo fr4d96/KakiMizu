@@ -1,0 +1,11 @@
+# Image for KakiHub-Server. Nothing is compiled here: the server binary is a static
+# arm64 build made on the Mac (deploy/deploy.sh), so the box only copies files.
+FROM scratch
+COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY mizu-server /app/mizu-server
+COPY web /app/web
+ENV STATIC_DIR=/app/web DATA_DIR=/data PORT=8080 \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+USER 1000:1000
+EXPOSE 8080
+CMD ["/app/mizu-server"]

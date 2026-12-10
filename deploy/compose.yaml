@@ -1,0 +1,12 @@
+services:
+  mizu:
+    image: kakimizu:${MIZU_TAG:?set MIZU_TAG in .env}
+    container_name: mizu
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3300:8080"   # reached only through Cloudflare Tunnel tx6
+    environment:
+      VAPID_SUBJECT: "https://mizu.kakihub.my"
+    volumes:
+      - ./data:/data            # VAPID keys + push subscriptions; never delete
+    mem_limit: 64m
