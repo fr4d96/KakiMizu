@@ -1,6 +1,6 @@
 /* Mizu service worker: offline app shell + Web Push reminders. */
-const CACHE = 'mizu-v2'; // v2: drop icons cached as HTML while public/ files were unreadable on the box
-const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
+const CACHE = 'mizu-v3'; // v3: drop icons cached as HTML while public/ files were unreadable on the box
+const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png?v=2', '/icons/apple-touch-icon.png?v=2'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -61,8 +61,8 @@ self.addEventListener('push', (e) => {
   e.waitUntil(
     self.registration.showNotification(title, {
       body: data.body || 'Time for a sip!',
-      icon: '/icons/icon-192.png',
-      badge: '/icons/icon-192.png',
+      icon: '/icons/icon-192.png?v=2',
+      badge: '/icons/icon-192.png?v=2',
       tag: data.tag || 'mizu-reminder',
       renotify: true,
       data: { url: data.url || '/' },

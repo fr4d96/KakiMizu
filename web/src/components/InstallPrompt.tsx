@@ -115,7 +115,7 @@ export function InstallPrompt() {
       <div className="sheet" role="dialog" aria-label="Add KakiMizu to your Home Screen">
         <div className="sheet-handle" />
         <div className="install-head">
-          <img src="/icons/icon-192.png" alt="" width={64} height={64} />
+          <img src="/icons/icon-192.png?v=2" alt="" width={64} height={64} />
           <div>
             <h2>{mode === 'mac-safari' ? 'Add KakiMizu to your Dock?' : 'Add KakiMizu to your Home Screen?'}</h2>
             <p className="muted">It opens full screen like an app, works offline, and Mizu can remind you to drink.</p>
