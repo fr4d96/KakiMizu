@@ -33,9 +33,12 @@ export const GULP_SIZES = [
 export type State = {
   entries: Record<string, Entry[]>; // keyed by local YYYY-MM-DD
   settings: Settings;
+  /** Days (day key → ml) the pet was revived from overdrinking; that day's log was trimmed back to the goal, given here. A revived day never counts as hitting the goal. */
+  revived?: Record<string, number>;
 };
 
 export type Action =
+  | { type: 'revive'; day: string; goal: number }
   | { type: 'add'; ml: number; day: string }
   | { type: 'remove'; id: string; day: string }
   | { type: 'settings'; patch: Partial<Settings> }
@@ -115,7 +118,8 @@ export function parseState(raw: unknown): State | null {
   if (typeof s.sfxEnabled === 'boolean') settings.sfxEnabled = s.sfxEnabled;
   if (typeof s.musicEnabled === 'boolean') settings.musicEnabled = s.musicEnabled;
   settings.shop = parseShop(s.shop);
-  return { entries, settings };
+  const revived = parseRevived((r as { revived?: unknown }).revived);
+  return revived ? { entries, settings, revived } : { entries, settings };
 }
 
 /** The raw saved state, as written by useStore (for backups). */
@@ -140,7 +144,8 @@ function load(): State {
     if (!isPetId(settings.pet)) settings.pet = DEFAULT_PET;
     settings.petName = cleanPetName(settings.petName);
     settings.shop = parseShop(settings.shop);
-    return { entries: parsed.entries ?? {}, settings };
+    const revived = parseRevived(parsed.revived);
+    return { entries: parsed.entries ?? {}, settings, ...(revived ? { revived } : {}) };
   } catch {
     return initial;
   }
@@ -158,6 +163,22 @@ function reducer(state: State, a: Action): State {
     case 'remove': {
       const list = (state.entries[a.day] ?? []).filter((e) => e.id !== a.id);
       return { ...state, entries: { ...state.entries, [a.day]: list } };
+    }
+    case 'revive': {
+      // Shrink every drink by the same factor so the day's total is back at the goal (e.g. 32/32 sips).
+      // Each drink keeps its time and still counts as a drink, so quests like "4 separate times" hold.
+      const old = state.entries[a.day] ?? [];
+      const total = old.reduce((n, e) => n + e.ml, 0);
+      if (total <= a.goal || old.length > a.goal) return { ...state, revived: { ...state.revived, [a.day]: a.goal } };
+      const list = old.map((e) => ({ ...e, ml: Math.max(1, Math.floor((e.ml * a.goal) / total)) }));
+      // Rounding leaves a few ml over or under: settle them on the biggest drink.
+      const big = list.reduce((b, e, i) => (e.ml > list[b].ml ? i : b), 0);
+      list[big] = { ...list[big], ml: list[big].ml + a.goal - list.reduce((n, e) => n + e.ml, 0) };
+      return {
+        ...state,
+        entries: { ...state.entries, [a.day]: list },
+        revived: { ...state.revived, [a.day]: a.goal },
+      };
     }
     case 'settings':
       return { ...state, settings: { ...state.settings, ...a.patch } };
@@ -209,13 +230,12 @@ export function totalFor(state: State, day: string): number {
 
 /** Consecutive days (ending today, or yesterday if today isn't done yet) that hit the goal. */
 export function streak(state: State): number {
-  const goal = state.settings.goal;
   const d = new Date();
   let count = 0;
-  if (totalFor(state, dayKey(d)) >= goal) count++;
+  if (hitGoal(state, dayKey(d))) count++;
   for (let i = 0; i < 3650; i++) {
     d.setDate(d.getDate() - 1);
-    if (totalFor(state, dayKey(d)) >= goal) count++;
+    if (hitGoal(state, dayKey(d))) count++;
     else break;
   }
   return count;
@@ -284,6 +304,27 @@ const lines: Record<Mood, string[]> = {
   overfed: ['Too… much… water… x_x', '{name} is waterlogged and fainted 🤢', '*bloated gurgle*', 'Ugh… see you tomorrow…'],
   ecstatic: ['GOAL! I’m glowing! 🎉', 'Best. Day. Ever.', 'Full tank, full heart 💙', 'We did it, partner!'],
 };
+
+/** Keep only well-formed `day → ml` pairs. */
+function parseRevived(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [d, ml] of Object.entries(raw)) if (DAY_RE.test(d) && isNum(ml)) out[d] = ml;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Did this day hit the goal? A day rescued with Revive never does: no badges, streaks, goal quest, XP bonus or stars. */
+export function hitGoal(state: State, day: string, total = totalFor(state, day)): boolean {
+  return total >= state.settings.goal && state.revived?.[day] === undefined;
+}
+
+/** Whether the pet was revived today and nothing more has been drunk since. */
+export function isRevived(state: State, day: string, total: number): boolean {
+  const at = state.revived?.[day];
+  return at !== undefined && total <= at;
+}
+
+export const REVIVED_LINE = '{name} is back! Easy on the water 💧';
 
 /** A speech-bubble line; `{name}` becomes the pet's name. */
 export function lineFor(mood: Mood, seed: number, name: string): string {

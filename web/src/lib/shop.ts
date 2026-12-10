@@ -49,6 +49,9 @@ export type Shop = {
   tank: TankId[];     // owned tank upgrades that are switched on
 };
 
+/** Coins it costs to revive a pet that fainted from overdrinking. */
+export const REVIVE_COST = 20;
+
 export const emptyShop: Shop = { spent: 0, owned: [], wear: {}, tank: [] };
 
 export const isWearId = (v: unknown): v is WearId => WARDROBE.some((w) => w.id === v);

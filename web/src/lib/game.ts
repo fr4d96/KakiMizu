@@ -1,4 +1,4 @@
-import { STUFFED_AT, dayKey, lastNDays, totalFor, type State } from './store';
+import { STUFFED_AT, dayKey, hitGoal, lastNDays, totalFor, type State } from './store';
 
 /**
  * The game layer. Everything here is *derived* from the drink log — nothing is
@@ -22,7 +22,7 @@ export function questsFor(state: State, day: string): Quest[] {
   return [
     { id: 'early', icon: '🌅', title: 'Early sip before 10 am', done: early, progress: early ? 'Done' : '0/1' },
     { id: 'steady', icon: '🔁', title: 'Drink 4 separate times', done: n >= 4, progress: `${Math.min(n, 4)}/4` },
-    { id: 'goal', icon: '🏆', title: 'Fill the tank: hit your goal', done: total >= goal, progress: `${Math.min(100, Math.round((total / goal) * 100))}%` },
+    { id: 'goal', icon: '🏆', title: 'Fill the tank: hit your goal', done: hitGoal(state, day, total), progress: `${Math.min(100, Math.round((total / goal) * 100))}%` },
   ];
 }
 
@@ -31,7 +31,7 @@ export function xpForDay(state: State, day: string): number {
   const total = totalFor(state, day);
   const volume = Math.round(Math.min(total, goal * VOLUME_CAP) / 10);
   const quests = questsFor(state, day).filter((q) => q.done).length * QUEST_XP;
-  return volume + quests + (total >= goal ? GOAL_XP : 0);
+  return volume + quests + (hitGoal(state, day, total) ? GOAL_XP : 0);
 }
 
 export function totalXp(state: State): number {
@@ -73,7 +73,7 @@ export function levelFor(xp: number): LevelInfo {
 export function starsFor(state: State, day: string): number {
   const goal = state.settings.goal;
   const total = totalFor(state, day);
-  if (total >= goal) return questsFor(state, day).every((q) => q.done) ? 3 : 2;
+  if (hitGoal(state, day, total)) return questsFor(state, day).every((q) => q.done) ? 3 : 2;
   return total >= goal / 2 ? 1 : 0;
 }
 

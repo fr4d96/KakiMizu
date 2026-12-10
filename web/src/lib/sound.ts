@@ -18,6 +18,7 @@ let noiseBuf: AudioBuffer | null = null;
 let sfxOn = true;
 let musicOn = true;
 let unlocked = false; // a user gesture has happened
+let stale = false; // came back from the background: iOS may have left the context stuck 'interrupted'
 
 function getCtx(): AudioContext | null {
   if (ctx) return ctx;
@@ -41,16 +42,37 @@ function getCtx(): AudioContext | null {
 /** Resume the shared context. Must be called from a user gesture on iOS. */
 export function unlockAudio() {
   try {
+    // After a trip to the background WebKit can leave the context 'interrupted' for good, and resume()
+    // never brings it back. Inside a gesture we can simply swap in a fresh context instead.
+    if (stale && ctx && ctx.state !== 'running') resetCtx();
+    stale = false;
     const c = getCtx();
     if (!c) return;
     if (c.state !== 'running') void c.resume().catch(() => {});
-    if (!unlocked) {
-      unlocked = true;
-      syncMusic();
-    }
+    // resume() alone isn't always enough on iOS: a node has to start inside the gesture itself.
+    // Every button but Sip plays its sound a tick later, so we start one silent sample here.
+    const src = c.createBufferSource();
+    src.buffer = c.createBuffer(1, 1, 22050);
+    src.connect(c.destination);
+    src.start(0);
+    unlocked = true;
+    syncMusic(); // no-op while the music is already running
   } catch {
     /* ignore */
   }
+}
+
+/** Drop the current context and everything tied to its clock; the next getCtx() builds a new one. */
+function resetCtx() {
+  if (timer) clearInterval(timer);
+  timer = null;
+  musicRunning = false;
+  const old = ctx;
+  ctx = sfxBus = musicBus = null;
+  noiseBuf = null;
+  for (const k of Object.keys(lastAt) as SfxName[]) delete lastAt[k];
+  bigFreeAt = 0;
+  void old?.close().catch(() => {});
 }
 
 // ---------------------------------------------------------------- building blocks
@@ -407,7 +429,10 @@ export function initSound() {
       if (document.visibilityState === 'hidden') {
         endMusic(0.1);
       } else {
-        if (ctx && ctx.state !== 'running' && unlocked) void ctx.resume().catch(() => {});
+        if (ctx && ctx.state !== 'running' && unlocked) {
+          void ctx.resume().catch(() => {});
+          stale = true; // if that resume doesn't take, the next tap anywhere rebuilds the context
+        }
         syncMusic();
       }
     } catch {

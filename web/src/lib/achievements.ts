@@ -1,4 +1,4 @@
-import { STUFFED_AT, dayKey, totalFor, type State } from './store';
+import { STUFFED_AT, dayKey, hitGoal, totalFor, type State } from './store';
 import { levelFor, questsFor, starsFor, totalXp } from './game';
 
 /**
@@ -95,7 +95,7 @@ export function statsFor(state: State, xp = totalXp(state)): Stats {
   const days = allDays(state);
   const healthy = (d: string) => {
     const t = totalFor(state, d);
-    return t >= goal && t < goal * STUFFED_AT;
+    return hitGoal(state, d, t) && t < goal * STUFFED_AT;
   };
   const allQuests = (d: string) => questsFor(state, d).every((q) => q.done);
   const threeStar = (d: string) => healthy(d) && starsFor(state, d) === 3;

@@ -61,6 +61,7 @@ export function applyBackup(b: ParsedBackup, r: Settings) {
   const next: State = {
     entries: b.state.entries,
     settings: { ...b.state.settings, remind: r.remind, start: r.start, end: r.end, interval: r.interval },
+    ...(b.state.revived ? { revived: b.state.revived } : {}),
   };
   replaceState(next);
   if (next.settings.remind) {

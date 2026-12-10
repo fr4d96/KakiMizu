@@ -10,11 +10,12 @@ import { Coin, ShopSheet } from './components/ShopSheet';
 import { AchievementsSheet } from './components/AchievementsSheet';
 import { PanelSheet } from './components/PanelSheet';
 import { LEVEL_COINS, progressFor, type Badge } from './lib/achievements';
-import { balance } from './lib/shop';
+import { balance, REVIVE_COST } from './lib/shop';
 import { isRankUp, questsFor, weekMap } from './lib/game';
-import { OVERFED_AT, dayKey, expectedShare, fmtAmount, inUnit, lineFor, moodFor, streak, totalFor, unitLabel, useStore, type Settings } from './lib/store';
+import { OVERFED_AT, dayKey, expectedShare, fmtAmount, inUnit, isRevived, lineFor, moodFor, REVIVED_LINE, streak, totalFor, unitLabel, useStore, type Settings } from './lib/store';
 import { disableReminders, enableReminders, syncProgress, syncSettings } from './lib/reminders';
 import { petName } from './lib/pets';
+import { setLeftBadge } from './lib/badge';
 import { initSound, playSfx, setMusicEnabled, setSfxEnabled } from './lib/sound';
 
 function useCountUp(target: number, ms = 700) {
@@ -99,6 +100,7 @@ export default function App() {
   const total = totalFor(state, today);
   const pct = total / goal;
   const expected = expectedShare(s, now); // where you should be by now in your day window
+  const revived = isRevived(state, today, total);
   const mood = moodFor(pct, expected);
   const behind = Math.ceil(Math.max(0, expected * goal - total) / 10) * 10; // ml to catch up with the pace, rounded up
   const name = petName(s);
@@ -195,6 +197,10 @@ export default function App() {
     if (state.settings.remind) syncProgress({ date: today, total, goal, gulp_ml: gulpMlFor(s) });
   }, [total, goal, today, state.settings.remind, s.unit, s.gulpMl]);
 
+  // App icon badge: amount left today in the chosen unit; cleared once the goal is hit.
+  const leftForBadge = inUnit(Math.max(0, goal - total), s, true);
+  useEffect(() => setLeftBadge(leftForBadge), [leftForBadge]);
+
   const add = useCallback(
     (ml: number, from?: HTMLElement | null) => {
       const prevPct = total / goal;
@@ -228,6 +234,16 @@ export default function App() {
     },
     [dispatch, goal, today, total],
   );
+
+  const canRevive = coins >= REVIVE_COST;
+  const revive = () => {
+    if (!canRevive) return;
+    changeSettings({ shop: { ...s.shop, spent: s.shop.spent + REVIVE_COST } });
+    dispatch({ type: 'revive', day: today, goal });
+    setParty((p) => p + 1);
+    navigator.vibrate?.([20, 60, 20]);
+    playSfx('levelUp', 0.35);
+  };
 
   const changeSettings = (patch: Partial<Settings>) => {
     dispatch({ type: 'settings', patch });
@@ -364,10 +380,18 @@ export default function App() {
       <main>
         <section className="hero">
           <div className="bubble-say" key={`${mood}-${bump}`}>
-            {entries.length === 1 && (mood === 'sleepy' || mood === 'meh') ? 'I’m alive!! Thank you for the water 💧' : lineFor(mood, bump, name)}
+            {entries.length === 1 && (mood === 'sleepy' || mood === 'meh') ? 'I’m alive!! Thank you for the water 💧' : revived && pct >= 1 ? REVIVED_LINE.replace('{name}', name) : lineFor(mood, bump, name)}
           </div>
           <div className="orb-wrap" ref={orbRef}>
             <Orb pct={pct} mood={mood} pet={s.pet} bump={bump} splash={splash} wear={s.shop.wear} tank={s.shop.tank} />
+            {mood === 'overfed' && (
+              <button className="revive-btn" data-sfx="none" onClick={revive} disabled={!canRevive}>
+                💫 Revive {name}
+                <small>
+                  {canRevive ? <>{REVIVE_COST} <Coin small /></> : <>Need {REVIVE_COST - coins} more <Coin small /></>}
+                </small>
+              </button>
+            )}
             {popups.map((p) => (
               <span key={p.id} className="xp-pop" aria-hidden="true">
                 +{p.xp} XP
@@ -383,7 +407,7 @@ export default function App() {
           </div>
           <p className={`sub ${mood === 'stuffed' || mood === 'thirsty' ? 'warn' : mood === 'overfed' || mood === 'parched' ? 'bad' : ''}`}>
             {mood === 'overfed'
-              ? `${name} drank too much and is waterlogged 🤢 They’ll recover tomorrow.`
+              ? `${name} drank too much and is waterlogged 🤢 ${canRevive ? `Revive for ${REVIVE_COST} coins, or they’ll` : 'They’ll'} recover tomorrow.`
               : mood === 'parched'
                 ? `${name} is drying out! Drink ${fmtAmount(behind, s, true)} to catch up 🥵`
               : mood === 'thirsty'
