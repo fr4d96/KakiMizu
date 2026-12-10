@@ -24,6 +24,10 @@ cp "$ROOT/server/target/aarch64-unknown-linux-musl/release/mizu-server" "$STAGE/
 cp -R "$ROOT/web/dist" "$STAGE/build/web"
 cp "$ROOT/deploy/Dockerfile.box" "$STAGE/build/Dockerfile"
 cp "$ROOT/deploy/compose.yaml" "$STAGE/"
+# The container runs as uid 1000, not as the files' owner: everything shipped must be world-readable
+# (and folders/the binary executable), whatever modes the files have on this Mac. Without this, files
+# saved as 600 are unreadable on the box and the server answers index.html instead (the 2026-12-10 icon bug).
+chmod -R a+rX "$STAGE/build"
 
 echo "==> uploading $SHORT"
 ssh "$BOX" 'mkdir -p /opt/mizu/data && chown 1000:1000 /opt/mizu/data && chmod 700 /opt/mizu/data && rm -rf /opt/mizu/build'
@@ -33,6 +37,9 @@ echo "==> staging $SHORT on the box"
 ssh "$BOX" "set -e
 cd /opt/mizu
 cp /etc/ssl/certs/ca-certificates.crt build/
+chmod -R a+rX build
+bad=\$(find build ! -perm -o+r | head -n 5)
+[ -z \"\$bad\" ] || { echo \"unreadable files, not staging: \$bad\" >&2; exit 1; }
 docker build -q -t kakimizu:$TAG build >/dev/null
 rm -rf build
 printf '%s\t%s\t%s\t%s\n' $TAG $SHORT '$SUBJ' \$(date +%s) | tee -a builds.tsv > staged.tmp && mv staged.tmp staged"
