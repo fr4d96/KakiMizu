@@ -67,7 +67,7 @@ struct Progress {
     date: String,
     total: u32,
     goal: u32,
-    /// When > 0 the user counts in gulps of this many ml; reminders say gulps instead of ml.
+    /// When > 0 the user counts in sips of this many ml; reminders say sips instead of ml.
     #[serde(default)]
     gulp_ml: u32,
 }
@@ -237,13 +237,13 @@ fn reminder_text(c: &Client, today: &str, seed: i64) -> (&'static str, String) {
     (title, body.replace("{left}", &fmt_left(left, c.progress.gulp_ml)).replace("{pct}", &pct.to_string()))
 }
 
-/// "450 ml", or "15 gulps" when the user measures in gulps (rounded up so it never says 0 too early).
+/// "450 ml", or "15 sips" when the user measures in sips (rounded up so it never says 0 too early).
 fn fmt_left(left_ml: u32, gulp_ml: u32) -> String {
     if gulp_ml == 0 {
         return format!("{left_ml} ml");
     }
     let g = left_ml.div_ceil(gulp_ml);
-    format!("{g} gulp{}", if g == 1 { "" } else { "s" })
+    format!("{g} sip{}", if g == 1 { "" } else { "s" })
 }
 
 /// Who is due for a reminder right now?

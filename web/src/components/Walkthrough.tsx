@@ -42,7 +42,7 @@ const BASE_STEPS: Step[] = [
   {
     icon: '⚙️',
     title: 'Make it yours',
-    body: 'Open Settings (the gear, top right) to set your goal, count in ml or gulps, edit cup sizes, turn on reminders, or back up your history.',
+    body: 'Open Settings (the gear, top right) to set your goal, count in ml or sips, edit cup sizes, turn on reminders, or back up your history.',
   },
 ];
 

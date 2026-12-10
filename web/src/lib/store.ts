@@ -19,8 +19,8 @@ export type Settings = {
 /** Rough gulp sizes: an adult swallow from a glass is roughly 20–45 ml. */
 export const GULP_SIZES = [
   { ml: 20, label: 'Small sips' },
-  { ml: 30, label: 'Normal gulps' },
-  { ml: 45, label: 'Big gulps' },
+  { ml: 30, label: 'Normal sips' },
+  { ml: 45, label: 'Big sips' },
 ] as const;
 
 export type State = {
@@ -174,10 +174,10 @@ export function inUnit(ml: number, s: Settings, up = false): number {
 }
 
 export function unitLabel(n: number, s: Settings): string {
-  return s.unit === 'ml' ? 'ml' : n === 1 ? 'gulp' : 'gulps';
+  return s.unit === 'ml' ? 'ml' : n === 1 ? 'sip' : 'sips';
 }
 
-/** e.g. "250 ml" or "8 gulps". */
+/** e.g. "250 ml" or "8 sips". */
 export function fmtAmount(ml: number, s: Settings, up = false): string {
   const n = inUnit(ml, s, up);
   return `${n.toLocaleString()} ${unitLabel(n, s)}`;
@@ -224,7 +224,7 @@ export function moodFor(pct: number): Mood {
 const lines: Record<Mood, string[]> = {
   sleepy: ['So… dry… 🥱', 'A tiny sip would wake me up!', 'My fins are crinkly. Water please?', 'Is it bath time yet?'],
   meh: ['Ooh, that helped!', 'Keep the waves coming 🌊', 'I can almost swim now!', 'Halfway to splashville.'],
-  happy: ['Now we’re floating! ✨', 'Look at me paddle!', 'You’re a hydration hero.', 'Just a few more gulps!'],
+  happy: ['Now we’re floating! ✨', 'Look at me paddle!', 'You’re a hydration hero.', 'Just a few more sips!'],
   ecstatic: ['GOAL! I’m glowing! 🎉', 'Best. Day. Ever.', 'Full tank, full heart 💙', 'We did it, partner!'],
 };
 

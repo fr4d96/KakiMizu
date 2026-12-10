@@ -164,6 +164,22 @@ export default function App() {
             <span className="flame">🔥</span>
             {days}
           </span>
+          <button
+            className="icon-btn unit-btn"
+            onClick={() => changeSettings({ unit: gulps ? 'ml' : 'gulps' })}
+            aria-label={gulps ? 'Count in ml' : 'Count in sips'}
+          >
+            <svg key={s.unit} className="unit-ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              {gulps ? (
+                <path d="M12 3.5C9 7.5 6.5 10.6 6.5 14a5.5 5.5 0 0 0 11 0c0-3.4-2.5-6.5-5.5-10.5z" />
+              ) : (
+                <>
+                  <path d="M6 3h12l-1.4 16.2a2 2 0 0 1-2 1.8H9.4a2 2 0 0 1-2-1.8z" />
+                  <path d="M7.6 8h3.4M8 12h2.4M8.3 16h2.7" />
+                </>
+              )}
+            </svg>
+          </button>
           <button className="icon-btn" onClick={() => setSheet(true)} aria-label="Settings">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
               <circle cx="12" cy="12" r="3" />
@@ -215,7 +231,7 @@ export default function App() {
               step={1}
               value={customGulps}
               onChange={(e) => setCustomGulps(Number(e.target.value))}
-              aria-label="Custom number of gulps"
+              aria-label="Custom number of sips"
             />
           ) : (
             <input

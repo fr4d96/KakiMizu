@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { useSheetDrag } from '../lib/useSheetDrag';
 import { GULP_SIZES, inUnit, unitLabel, type Settings, type Unit } from '../lib/store';
 import { applyBackup, exportBackup, readBackup } from '../lib/backup';
 import { isIOS, isStandalone, isTauri, sendTest } from '../lib/reminders';
@@ -13,7 +14,37 @@ type Props = {
   onReplayWalkthrough?: () => void;
 };
 
+/** Number input that lets you clear and retype; clamps and commits on blur/Enter. */
+function NumberDraft({ value, min, max, step, onCommit }: { value: number; min: number; max: number; step: number; onCommit: (n: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    const n = Math.round(Number(draft));
+    const v = draft.trim() === '' || !Number.isFinite(n) ? value : Math.max(min, Math.min(max, n));
+    setDraft(null);
+    if (v !== value) onCommit(v);
+  };
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      pattern="[0-9]*"
+      aria-label={`Quick size, ${min} to ${max}`}
+      data-step={step}
+      value={draft ?? String(value)}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setDraft(e.target.value.replace(/[^0-9]/g, '').slice(0, 5))}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur();
+      }}
+    />
+  );
+}
+
 export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemind, onReset, onReplayWalkthrough }: Props) {
+  const sheetRef = useRef<HTMLDivElement>(null);
+  useSheetDrag(sheetRef, open, onClose);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const needsInstall = !isTauri && isIOS() && !isStandalone();
@@ -43,7 +74,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
   const gulps = settings.unit === 'gulps';
   const goalShown = inUnit(settings.goal, settings);
   const clampGoal = (ml: number) => Math.max(500, Math.min(6000, ml));
-  // In gulps mode step 5 gulps at a time and snap to whole gulps.
+  // In gulps mode step 5 gulps at a time and snap to whole sips.
   const stepGoal = (dir: 1 | -1) =>
     onChange({
       goal: gulps
@@ -65,7 +96,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
   return (
     <div className={`sheet-wrap ${open ? 'open' : ''}`} aria-hidden={!open}>
       <div className="sheet-backdrop" onClick={onClose} />
-      <div className="sheet" role="dialog" aria-label="Settings">
+      <div className="sheet" ref={sheetRef} role="dialog" aria-label="Settings">
         <div className="sheet-handle" />
         <h2>Settings</h2>
 
@@ -74,7 +105,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
           <div className="seg" role="radiogroup" aria-label="Measure in">
             {(['ml', 'gulps'] as Unit[]).map((u) => (
               <button key={u} role="radio" aria-checked={settings.unit === u} className={settings.unit === u ? 'on' : ''} onClick={() => onChange({ unit: u })}>
-                {u === 'ml' ? 'ml' : 'Gulps'}
+                {u === 'ml' ? 'ml' : 'Sips'}
               </button>
             ))}
           </div>
@@ -83,7 +114,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
         {gulps && (
           <>
             <div className="row">
-              <label>Gulp size</label>
+              <label>Sip size</label>
               <select value={settings.gulpMl} onChange={(e) => onChange({ gulpMl: Number(e.target.value) })}>
                 {GULP_SIZES.map((g) => (
                   <option key={g.ml} value={g.ml}>
@@ -93,7 +124,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
               </select>
             </div>
             <p className="hint">
-              Not sure how much you drink? Just count your gulps. One gulp of water from a glass is roughly {settings.gulpMl} ml.
+              Not sure how much you drink? Just count your sips. One sip of water from a glass is roughly {settings.gulpMl} ml.
             </p>
           </>
         )}
@@ -152,35 +183,33 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
         {msg && <p className="hint">{msg}</p>}
 
         <div className="row">
-          <label>Quick sizes{gulps ? ' (gulps)' : ' (ml)'}</label>
+          <label>Quick sizes{gulps ? ' (sips)' : ' (ml)'}</label>
           <div className="cups-edit">
             {gulps
               ? settings.gulpCups.map((c, i) => (
-                  <input
+                  <NumberDraft
                     key={i}
-                    type="number"
+                    value={c}
                     min={1}
                     max={50}
                     step={1}
-                    value={c}
-                    onChange={(e) => {
+                    onCommit={(n) => {
                       const gulpCups = [...settings.gulpCups];
-                      gulpCups[i] = Math.max(1, Math.min(50, Math.round(Number(e.target.value)) || 1));
+                      gulpCups[i] = n;
                       onChange({ gulpCups });
                     }}
                   />
                 ))
               : settings.cups.map((c, i) => (
-                  <input
+                  <NumberDraft
                     key={i}
-                    type="number"
+                    value={c}
                     min={50}
                     max={1500}
                     step={50}
-                    value={c}
-                    onChange={(e) => {
+                    onCommit={(n) => {
                       const cups = [...settings.cups];
-                      cups[i] = Math.max(50, Math.min(1500, Number(e.target.value) || 50));
+                      cups[i] = n;
                       onChange({ cups });
                     }}
                   />
