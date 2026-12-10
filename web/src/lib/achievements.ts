@@ -134,7 +134,10 @@ export function badgesFor(stats: Stats): Badge[] {
 /** All coins ever earned from the log: quests cleared, levels gained and achievements unlocked. */
 export function coinsEarned(state: State, stats: Stats, badges: Badge[]): number {
   let quests = 0;
-  for (const day of Object.keys(state.entries)) quests += questsFor(state, day).filter((q) => q.done).length;
+  for (const day of Object.keys(state.entries)) {
+    // A revived day keeps the quest coins it had already earned before the revive.
+    quests += Math.max(questsFor(state, day).filter((q) => q.done).length, state.revived?.[day]?.quests ?? 0);
+  }
   const levels = (stats.level - 1) * LEVEL_COINS;
   const ach = badges.reduce((n, b) => n + (b.unlocked ? b.coins : 0), 0);
   return quests * QUEST_COINS + levels + ach;

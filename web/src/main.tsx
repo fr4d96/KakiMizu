@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import '@fontsource/fredoka/latin-700.css'; // the KakiMizu title only: bundled, so it works offline
 import './styles.css';
 import { isIOS, isStandalone, registerServiceWorker } from './lib/reminders';
 

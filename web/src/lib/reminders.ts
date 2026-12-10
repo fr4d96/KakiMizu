@@ -189,6 +189,34 @@ export function syncProgress(p: Progress) {
   return post('/api/progress', { id: clientId(), progress: p });
 }
 
+/** When the server will send the next reminder (ms since epoch), or null if none is coming or we can't tell. */
+export async function nextReminder(): Promise<number | null> {
+  if (isTauri) return null;
+  try {
+    const r = await fetch(API + '/api/next', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: clientId() }),
+    });
+    if (!r.ok) return null;
+    const j = (await r.json()) as { next?: unknown };
+    return typeof j.next === 'number' ? j.next * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Compact label for the reminder chip: "10:42pm" today, "Tmr 8am" tomorrow (24-hour locales get "22:42"). */
+export function fmtReminder(at: number, now = new Date()): string {
+  const d = new Date(at);
+  const h12 = new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hour12 ?? true;
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const time = h12
+    ? `${d.getHours() % 12 || 12}${d.getMinutes() ? `:${mm}` : ''}${d.getHours() < 12 ? 'am' : 'pm'}`
+    : `${d.getHours()}:${mm}`;
+  return d.toDateString() === now.toDateString() ? time : `Tmr ${time}`;
+}
+
 export async function sendTest(s: Settings): Promise<boolean> {
   if (isTauri) {
     const n = await import('@tauri-apps/plugin-notification');

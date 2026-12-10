@@ -308,6 +308,16 @@ fn due(c: &Client, now: chrono::DateTime<Utc>) -> Option<String> {
     Some(today)
 }
 
+/// When `due()` will next say yes: the first whole minute from now, looking up to two days ahead.
+/// Stepping through the same check the scheduler uses keeps this exact (window, interval, goal, time zone).
+/// The scheduler wakes every TICK_SECONDS, so the push itself can land up to one tick later.
+fn next_due(c: &Client, now: chrono::DateTime<Utc>) -> Option<i64> {
+    let start = now.timestamp() - now.timestamp().rem_euclid(60);
+    (0..=2 * 24 * 60)
+        .map(|m| start + m * 60)
+        .find(|&t| t >= now.timestamp() - 60 && Utc.timestamp_opt(t, 0).single().is_some_and(|at| due(c, at).is_some()))
+}
+
 async fn scheduler(state: Shared, tick: u64) {
     let mut iv = tokio::time::interval(Duration::from_secs(tick));
     loop {
@@ -361,6 +371,12 @@ struct SubscribeReq {
 #[derive(Deserialize)]
 struct IdReq {
     id: String,
+}
+
+#[derive(Serialize)]
+struct NextResp {
+    /// Unix seconds of the next reminder, or null when none is coming (e.g. not subscribed).
+    next: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -433,6 +449,12 @@ async fn unsubscribe(State(s): State<Shared>, Json(r): Json<IdReq>) -> StatusCod
         save_db(&s, &db).await;
     }
     StatusCode::NO_CONTENT
+}
+
+async fn next(State(s): State<Shared>, Json(r): Json<IdReq>) -> Result<Json<NextResp>, StatusCode> {
+    let db = s.db.lock().await;
+    let c = db.clients.get(&r.id).ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(NextResp { next: next_due(c, Utc::now()) }))
 }
 
 async fn progress(State(s): State<Shared>, Json(r): Json<ProgressReq>) -> StatusCode {
@@ -525,6 +547,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/subscribe", post(subscribe))
         .route("/unsubscribe", post(unsubscribe))
         .route("/progress", post(progress))
+        .route("/next", post(next))
         .route("/settings", post(settings))
         .route("/test", post(test_push))
         .with_state(state);
@@ -611,6 +634,20 @@ mod tests {
         }
         let (title, _) = reminder_text(&c, "2026-12-10", 0);
         assert_eq!(title, "{left} is thirsty 💧");
+    }
+
+    #[test]
+    fn next_reminder_follows_interval_window_and_goal() {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let mut c = client("mizu", "");
+        // Sent at 10:00, hourly: next at 11:00.
+        c.last_sent = at("2026-12-10T10:00:00Z").timestamp();
+        assert_eq!(next_due(&c, at("2026-12-10T10:20:00Z")), Some(at("2026-12-10T11:00:00Z").timestamp()));
+        // After the 22:00 window end: tomorrow at 08:00.
+        assert_eq!(next_due(&c, at("2026-12-10T22:30:00Z")), Some(at("2026-12-11T08:00:00Z").timestamp()));
+        // Goal reached today: nothing more today, tomorrow at 08:00.
+        c.progress.total = 2000;
+        assert_eq!(next_due(&c, at("2026-12-10T10:20:00Z")), Some(at("2026-12-11T08:00:00Z").timestamp()));
     }
 
     #[test]

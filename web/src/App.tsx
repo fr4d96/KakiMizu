@@ -13,7 +13,7 @@ import { LEVEL_COINS, progressFor, type Badge } from './lib/achievements';
 import { balance, REVIVE_COST } from './lib/shop';
 import { isRankUp, questsFor, weekMap, xpForDay } from './lib/game';
 import { OVERFED_AT, dayKey, expectedShare, fmtAmount, inUnit, isRevived, lineFor, moodFor, REVIVED_LINE, streak, totalFor, unitLabel, useStore, type Settings } from './lib/store';
-import { disableReminders, enableReminders, syncProgress, syncSettings } from './lib/reminders';
+import { disableReminders, enableReminders, fmtReminder, nextReminder, syncProgress, syncSettings } from './lib/reminders';
 import { petName } from './lib/pets';
 import { setLeftBadge } from './lib/badge';
 import { initSound, playSfx, setMusicEnabled, setSfxEnabled } from './lib/sound';
@@ -194,8 +194,28 @@ export default function App() {
       first.current = false;
       return;
     }
-    if (state.settings.remind) syncProgress({ date: today, total, goal, gulp_ml: gulpMlFor(s) });
+    if (state.settings.remind) void syncProgress({ date: today, total, goal, gulp_ml: gulpMlFor(s) })?.then(refreshNext);
   }, [total, goal, today, state.settings.remind, s.unit, s.gulpMl]);
+
+  // Next reminder chip: asked from the server, which alone knows when it last pinged us.
+  const [nextAt, setNextAt] = useState<number | null>(null);
+  const remindOn = s.remind;
+  const refreshNext = useCallback(async () => setNextAt(remindOn ? await nextReminder() : null), [remindOn]);
+  useEffect(() => {
+    void refreshNext();
+    const i = setInterval(refreshNext, 120_000);
+    const onVis = () => document.visibilityState === 'visible' && void refreshNext();
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(i);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [refreshNext]);
+  // Changed hours or interval: the server hears about it via syncSettings, so ask again a moment later.
+  useEffect(() => {
+    const t = setTimeout(refreshNext, 1200);
+    return () => clearTimeout(t);
+  }, [s.start, s.end, s.interval, refreshNext]);
 
   // App icon badge: amount left today in the chosen unit; cleared once the goal is hit.
   const leftForBadge = inUnit(Math.max(0, goal - total), s, true);
@@ -239,7 +259,7 @@ export default function App() {
   const revive = () => {
     if (!canRevive) return;
     changeSettings({ shop: { ...s.shop, spent: s.shop.spent + REVIVE_COST } });
-    dispatch({ type: 'revive', day: today, goal, xp: xpForDay(state, today) });
+    dispatch({ type: 'revive', day: today, goal, xp: xpForDay(state, today), quests: quests.filter((q) => q.done).length });
     setParty((p) => p + 1);
     navigator.vibrate?.([20, 60, 20]);
     playSfx('levelUp', 0.35);
@@ -298,24 +318,13 @@ export default function App() {
 
       <header className="top">
         <div className="brand">
-          <h1 className="sr-only">KakiMizu</h1>
-          <div className="hud hud-top" aria-label={`Level ${lv.level} ${lv.rank}, ${lv.into} of ${lv.need} XP`}>
-            <span className="lv-badge" key={lv.level}>
-              <small>LV</small>
-              {lv.level}
-            </span>
-            <div className="hud-xp">
-              <div className="hud-row">
-                <b>{lv.rank}</b>
-                <span>
-                  {lv.into}/{lv.need} XP
-                </span>
-              </div>
-              <div className="xp-bar" aria-hidden="true">
-                <div className="xp-fill" style={{ width: `${(lv.into / lv.need) * 100}%` }} />
-              </div>
-            </div>
-          </div>
+          <h1 className="app-title" aria-label="KakiMizu">
+            {[...'KakiMizu'].map((c, i) => (
+              <span key={i} aria-hidden="true" className={i < 4 ? 'kaki' : 'mizu'} style={{ ['--i' as string]: i }}>
+                {c}
+              </span>
+            ))}
+          </h1>
         </div>
         <div className="top-actions">
           <span className={`streak ${days > 0 ? 'lit' : ''}`} title="Day streak">
@@ -384,26 +393,55 @@ export default function App() {
           </div>
           <div className="orb-wrap" ref={orbRef}>
             <Orb pct={pct} mood={mood} pet={s.pet} bump={bump} splash={splash} wear={s.shop.wear} tank={s.shop.tank} />
-            {mood === 'overfed' && (
-              <button className="revive-btn" data-sfx="none" onClick={revive} disabled={!canRevive}>
-                💫 Revive {name}
-                <small>
-                  {canRevive ? <>{REVIVE_COST} <Coin small /></> : <>Need {REVIVE_COST - coins} more <Coin small /></>}
-                </small>
+            {nextAt !== null && (
+              <button
+                className="remind-chip"
+                onClick={() => setSheet(true)}
+                aria-label={`Next reminder ${new Date(nextAt).toLocaleString(undefined, { weekday: 'long', hour: 'numeric', minute: '2-digit' })}. Open settings`}
+              >
+                <span aria-hidden="true">🔔</span>
+                {fmtReminder(nextAt, now)}
               </button>
             )}
+            <div className="tank-center">
+              <div className="readout">
+                <span className="big">{shown.toLocaleString()}</span>
+                <span className="of">/ {goalShown.toLocaleString()} {unitLabel(goalShown, s)}</span>
+              </div>
+              <div className="progress" aria-hidden="true">
+                <div className="progress-fill" style={{ width: `${Math.min(100, pct * 100)}%` }} />
+              </div>
+              {mood === 'overfed' && (
+                <button className="revive-btn" data-sfx="none" onClick={revive} disabled={!canRevive}>
+                  💫 Revive {name}
+                  <small>
+                    {canRevive ? <>{REVIVE_COST} <Coin small /></> : <>Need {REVIVE_COST - coins} more <Coin small /></>}
+                  </small>
+                </button>
+              )}
+            </div>
             {popups.map((p) => (
               <span key={p.id} className="xp-pop" aria-hidden="true">
                 +{p.xp} XP
               </span>
             ))}
           </div>
-          <div className="readout">
-            <span className="big">{shown.toLocaleString()}</span>
-            <span className="of">/ {goalShown.toLocaleString()} {unitLabel(goalShown, s)}</span>
-          </div>
-          <div className="progress" aria-hidden="true">
-            <div className="progress-fill" style={{ width: `${Math.min(100, pct * 100)}%` }} />
+          <div className="hud hud-top hud-under" aria-label={`Level ${lv.level} ${lv.rank}, ${lv.into} of ${lv.need} XP`}>
+            <span className="lv-badge" key={lv.level}>
+              <small>LV</small>
+              {lv.level}
+            </span>
+            <div className="hud-xp">
+              <div className="hud-row">
+                <b>{lv.rank}</b>
+                <span>
+                  {lv.into}/{lv.need} XP
+                </span>
+              </div>
+              <div className="xp-bar" aria-hidden="true">
+                <div className="xp-fill" style={{ width: `${(lv.into / lv.need) * 100}%` }} />
+              </div>
+            </div>
           </div>
           <p className={`sub ${mood === 'stuffed' || mood === 'thirsty' ? 'warn' : mood === 'overfed' || mood === 'parched' ? 'bad' : ''}`}>
             {mood === 'overfed'

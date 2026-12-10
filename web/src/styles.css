@@ -44,7 +44,7 @@ input, select { font: inherit; color: inherit; }
   margin: 0 auto;
   min-height: 100vh;
   min-height: 100dvh;
-  padding: calc(var(--sat) + 26px) calc(var(--sar) + 18px) calc(var(--sab) + 28px) calc(var(--sal) + 18px);
+  padding: calc(var(--sat) + 26px) calc(var(--sar) + 18px) max(calc(var(--sab) + 4px), 20px) calc(var(--sal) + 18px);
   overflow-x: hidden;
 }
 
@@ -71,6 +71,13 @@ h1 span { color: var(--sun); }
   display: inline-flex; align-items: center; gap: 4px; height: 42px; padding: 0 12px; border-radius: 14px;
   background: var(--paper); border: 3px solid var(--ink); box-shadow: 0 4px 0 var(--ink); font-weight: 900; color: #8a83b8;
 }
+/* Next reminder: floats in the empty top-right corner beside the round tank, so it takes no layout space. */
+.remind-chip {
+  position: absolute; top: 2%; right: -3%; z-index: 2; display: inline-flex; align-items: center; gap: 3px;
+  height: 32px; padding: 0 9px; border-radius: 12px; background: var(--paper); color: var(--ink); border: 2.5px solid var(--ink);
+  box-shadow: 0 3px 0 var(--ink); font-size: 0.75rem; font-weight: 900; white-space: nowrap;
+}
+.remind-chip::before { content: ''; position: absolute; inset: -6px; } /* 44pt tap area */
 .streak .flame { filter: grayscale(1) opacity(0.5); transition: filter 0.4s; }
 .streak.lit { color: #e8590c; }
 .streak.lit .flame { filter: none; animation: flicker 1.6s ease-in-out infinite; display: inline-block; }
@@ -419,7 +426,7 @@ h1 span { color: var(--sun); }
 .open .sheet-backdrop { opacity: 1; }
 .sheet {
   position: absolute; left: 0; right: 0; bottom: 0; max-width: 480px; margin: 0 auto; max-height: 88vh; max-height: 88dvh; overflow-y: auto; overscroll-behavior: contain;
-  padding: 10px calc(var(--sar) + 20px) calc(var(--sab) + 20px) calc(var(--sal) + 20px); border-radius: 28px 28px 0 0;
+  padding: 10px calc(var(--sar) + 20px) max(calc(var(--sab) + 4px), 20px) calc(var(--sal) + 20px); border-radius: 28px 28px 0 0;
   background: #26238a; border-top: 1px solid var(--card-b);
   transform: translateY(105%); transition: transform 0.45s var(--spring);
 }
@@ -481,7 +488,7 @@ h1 span { color: var(--sun); }
 .walk-wrap { position: fixed; inset: 0; z-index: 90; display: flex; align-items: flex-end; justify-content: center; }
 .walk-backdrop { position: absolute; inset: 0; background: rgba(0, 10, 20, 0.65); animation: walk-fade 0.3s both; }
 .walk-card {
-  position: relative; width: 100%; max-width: 480px; padding: 18px calc(var(--sar) + 20px) calc(20px + var(--sab)) calc(var(--sal) + 20px);
+  position: relative; width: 100%; max-width: 480px; padding: 18px calc(var(--sar) + 20px) max(calc(var(--sab) + 4px), 20px) calc(var(--sal) + 20px);
   border-radius: 28px 28px 0 0; background: #26238a; border-top: 1px solid var(--card-b);
   animation: walk-up 0.45s var(--spring) both;
 }
@@ -653,12 +660,17 @@ h1 span { color: var(--sun); }
 .hud-row span { flex: none; font-size: 0.75rem; }
 
 /* Fit the whole play area on one screen so the sip buttons need no scrolling:
-   the orb takes whatever height is left after the two top rows, HUD, readout and buttons. */
-.orb-wrap { width: min(78vw, 320px, calc(var(--app-h, 100dvh) - 592px)); min-width: 200px; }
-.quick { margin-top: 16px; }
+   the orb takes whatever height is left after the two top rows, the bubble, the XP strip, the status line
+   and the buttons (the count and progress bar live inside the tank). */
+.orb-wrap { width: min(86vw, 350px, calc(var(--app-h, 100dvh) - 524px)); min-width: 200px; }
+/* Whatever height is still left (taller phones, wide-capped tank) goes above the sip buttons,
+   so they always sit at the bottom instead of leaving a gap under them. */
+.app { display: flex; flex-direction: column; }
+.app > main { flex: 1 0 auto; display: flex; flex-direction: column; }
+.quick { margin-top: auto; padding-top: 16px; }
 .cup { min-height: 84px; padding: 10px 4px 9px; }
 
-/* level + XP live in the top row, between the app icon and the streak */
+/* Compact level + XP strip (.hud-top), shown under the tank */
 .top { gap: 8px; }
 .brand { flex: 1; min-width: 0; gap: 8px; }
 .hud.hud-top { flex: 1; min-width: 0; margin: 0; padding: 0; gap: 6px; background: none; border: 0; }
@@ -711,9 +723,34 @@ html, body { position: fixed; inset: 0; overflow: hidden; overscroll-behavior: n
 .set-card .stepper strong { min-width: 74px; text-align: center; }
 .sheet > .primary:last-child { margin-top: 24px; }
 
+/* Sip count (and Revive while fainted) sit in the water, below the pet. */
+/* App name: bubbly letters that bob one after another. */
+.app-title {
+  margin: 0; display: flex; font-family: 'Fredoka', ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
+  font-size: 1.9rem; font-weight: 700; line-height: 1; letter-spacing: 0.02em;
+}
+.app-title span {
+  display: inline-block; color: #fff; -webkit-text-stroke: 2px var(--ink); paint-order: stroke fill;
+  text-shadow: 0 3px 0 var(--ink); rotate: calc((var(--i) - 3.5) * 1.5deg);
+  animation: title-bob 2.8s ease-in-out infinite; animation-delay: calc(var(--i) * 0.12s);
+}
+.app-title .mizu { color: var(--aqua); }
+.app-title span:nth-child(odd) { translate: 0 -1px; }
+@keyframes title-bob { 50% { transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) { .app-title span { animation: none; } }
+
+.tank-center {
+  position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; padding-top: 22%; pointer-events: none;
+}
+.tank-center .readout { margin: 0; text-shadow: 0 2px 0 var(--ink), 0 0 12px rgba(10, 20, 60, 0.45); }
+.tank-center .readout .of { color: #fff; opacity: 0.9; }
+.tank-center .progress { width: 58%; margin: -4px 0 0; }
+/* Level / XP strip, moved under the tank where the count used to be. */
+.hud.hud-under { margin: 14px 0 0; }
 /* Revive button: centred in the tank while the pet is fainted from overdrinking */
 .revive-btn {
-  position: absolute; left: 50%; top: 50%; translate: -50% -50%; z-index: 2; white-space: nowrap; min-height: 48px; padding: 12px 22px; border-radius: 16px; font-weight: 900;
+  z-index: 2; white-space: nowrap; min-height: 48px; pointer-events: auto; padding: 12px 22px; border-radius: 16px; font-weight: 900;
   background: linear-gradient(180deg, #ffe27a, #f5b70a); color: var(--ink); border: 3px solid var(--ink);
   box-shadow: inset 0 3px 0 rgba(255, 255, 255, 0.5), 0 5px 0 var(--ink); transition: transform 0.1s, box-shadow 0.1s;
 }
