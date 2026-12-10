@@ -18,6 +18,7 @@ import {
   type Wear,
 } from '../lib/shop';
 import type { PetId } from '../lib/pets';
+import { playSfx } from '../lib/sound';
 
 type Props = {
   open: boolean;
@@ -70,10 +71,14 @@ export function ShopSheet({ open, onClose, shop, pet, name, level, earned, onCha
     let next: Shop | null = null;
     if (!owned) {
       next = buy(item, shop, earned, level);
-      if (next) setCheer(`${item.name} is yours! 🎉`);
+      if (next) {
+        setCheer(`${item.name} is yours! 🎉`);
+        playSfx('buy');
+      } else playSfx('error');
     } else {
       next = isWearId(item.id) ? equip(shop, item.id) : toggleTank(shop, item.id as TankId);
       setCheer(null);
+      if (next) playSfx('toggle');
     }
     if (next) {
       onChange(next);
@@ -123,7 +128,7 @@ export function ShopSheet({ open, onClose, shop, pet, name, level, earned, onCha
             </p>
             <p className="shop-blurb">{item.blurb}</p>
             {!owned && <p className="shop-try">{level < item.level ? 'Preview: locked for now' : 'Preview: try before you buy'}</p>}
-            <button className={`primary small shop-act ${owned ? 'owned' : ''}`} disabled={disabled} onClick={act}>
+            <button className={`primary small shop-act ${owned ? 'owned' : ''}`} data-sfx="none" disabled={disabled} onClick={act}>
               {label}
             </button>
             {cheer && <p className="shop-cheer" key={cheer + bump}>{cheer}</p>}
@@ -149,7 +154,9 @@ export function ShopSheet({ open, onClose, shop, pet, name, level, earned, onCha
               <button
                 key={i.id}
                 className={`shop-card ${i.id === item.id ? 'sel' : ''} ${locked ? 'locked' : ''} ${isOwned ? 'owned' : ''}`}
+                data-sfx={locked ? 'none' : undefined}
                 onClick={() => {
+                  if (locked) playSfx('error');
                   setPicked((p) => ({ ...p, [tab]: i.id }));
                   setCheer(null);
                 }}

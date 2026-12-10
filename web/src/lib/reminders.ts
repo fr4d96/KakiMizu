@@ -200,6 +200,11 @@ export async function sendTest(s: Settings): Promise<boolean> {
 
 export async function registerServiceWorker() {
   if (isTauri || !('serviceWorker' in navigator)) return;
+  // In dev the worker's cache-first rule would pin /src/* modules and hide HMR edits.
+  if (import.meta.env.DEV) {
+    for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+    return;
+  }
   try {
     await navigator.serviceWorker.register('/sw.js', { scope: '/' });
   } catch (e) {

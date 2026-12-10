@@ -15,6 +15,7 @@ import { isRankUp, questsFor, weekMap } from './lib/game';
 import { OVERFED_AT, dayKey, expectedShare, fmtAmount, inUnit, lineFor, moodFor, streak, totalFor, unitLabel, useStore, type Settings } from './lib/store';
 import { disableReminders, enableReminders, syncProgress, syncSettings } from './lib/reminders';
 import { petName } from './lib/pets';
+import { initSound, playSfx, setMusicEnabled, setSfxEnabled } from './lib/sound';
 
 function useCountUp(target: number, ms = 700) {
   const [v, setV] = useState(target);
@@ -81,6 +82,19 @@ export default function App() {
 
   const s = state.settings;
   const { goal } = s;
+
+  // Sound: install the unlock + generic tap once, and keep the module in step with the settings.
+  useEffect(() => initSound(), []);
+  useEffect(() => setSfxEnabled(s.sfxEnabled), [s.sfxEnabled]);
+  useEffect(() => setMusicEnabled(s.musicEnabled), [s.musicEnabled]);
+  // Sheets whoosh open and closed.
+  const anyOpen = sheet || shopOpen || achOpen || panel !== null;
+  const wasOpen = useRef(anyOpen);
+  useEffect(() => {
+    if (anyOpen !== wasOpen.current) playSfx(anyOpen ? 'open' : 'close');
+    wasOpen.current = anyOpen;
+  }, [anyOpen]);
+
   const gulps = s.unit === 'gulps';
   const total = totalFor(state, today);
   const pct = total / goal;
@@ -126,6 +140,7 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [levelUp, setLevelUp] = useState<number | null>(null);
   const prev = useRef({ xp, level: lv.level, unlocked });
+  const lastDrinkAt = useRef(0);
   const fromDrink = useRef(false); // only celebrate XP and badges from logging, not from a restored backup
   // Runs on every log change (state.entries), so a drink that earns nothing still clears fromDrink.
   useEffect(() => {
@@ -142,7 +157,10 @@ export default function App() {
       setTimeout(() => setToasts((t) => [...t, { id, badge }]), 600 + i * 400);
       setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200 + i * 400);
     });
-    if (fresh.length) navigator.vibrate?.([15, 40, 15]);
+    if (fresh.length) {
+      navigator.vibrate?.([15, 40, 15]);
+      playSfx('achievement', 0.6);
+    }
     if (gained > 0) {
       const id = Date.now();
       setPopups((p) => [...p, { id, xp: gained }]);
@@ -152,8 +170,20 @@ export default function App() {
       setLevelUp(lv.level);
       setParty((p) => p + 1);
       navigator.vibrate?.([20, 60, 20]);
+      playSfx('levelUp', 0.35);
     }
   }, [xp, lv.level, unlocked, state.entries]);
+
+  // Quests cleared by a drink, and coins that rolled in with them.
+  const prevQuests = useRef(questsDone);
+  const prevCoins = useRef(coins);
+  useEffect(() => {
+    const recent = Date.now() - lastDrinkAt.current < 1500;
+    if (recent && questsDone > prevQuests.current) playSfx('questDone', 0.25);
+    if (recent && coins > prevCoins.current) playSfx('coin', 0.15);
+    prevQuests.current = questsDone;
+    prevCoins.current = coins;
+  }, [questsDone, coins]);
 
   // Keep server in sync so reminders stop once the goal is reached.
   const first = useRef(true);
@@ -177,9 +207,15 @@ export default function App() {
         setBump((b) => b + 1);
         setSplash((s) => s + 1);
         navigator.vibrate?.(12);
-        if (prevPct < 1 && (total + ml) / goal >= 1) setTimeout(() => setParty((p) => p + 1), 350);
+        lastDrinkAt.current = Date.now();
+        playSfx('sip');
+        if (prevPct < 1 && (total + ml) / goal >= 1) {
+          setTimeout(() => setParty((p) => p + 1), 350);
+          playSfx('goal', 0.35);
+        }
       };
       if (orb && btn && !reduce) {
+        playSfx('tap');
         const id = Date.now();
         const x = btn.left + btn.width / 2;
         const y = btn.top + btn.height / 2;
@@ -365,6 +401,7 @@ export default function App() {
             <button
               key={i}
               className="cup"
+              data-sfx="none"
               onClick={(e) => add(q.ml, e.currentTarget)}
               aria-label={`Drink ${q.label}`}
             >
@@ -402,6 +439,7 @@ export default function App() {
           )}
           <button
             className="primary small"
+            data-sfx="none"
             onClick={(e) => {
               add(customAmountMl, e.currentTarget);
               setCustom(false);
@@ -486,7 +524,10 @@ export default function App() {
                   <span className="drop">💧</span>
                   <span className="ml">{fmtAmount(e.ml, s)}</span>
                   <span className="time">{timeFmt.format(e.t)}</span>
-                  <button className="x" onClick={() => dispatch({ type: 'remove', id: e.id, day: today })} aria-label="Remove">
+                  <button className="x" onClick={() => {
+                      dispatch({ type: 'remove', id: e.id, day: today });
+                      playSfx('undo');
+                    }} aria-label="Remove">
                     ×
                   </button>
                 </li>

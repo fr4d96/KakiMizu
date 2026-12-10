@@ -18,6 +18,8 @@ export type Settings = {
   gulpCups: number[];    // quick-add sizes in gulps
   pet: PetId;            // which water creature you raise
   petName: string;       // your name for it ('' = the creature's default name)
+  sfxEnabled: boolean;   // sound effects
+  musicEnabled: boolean; // background music (starts after the first tap)
   shop: Shop;            // coins spent + items owned / worn / switched on (coins earned are derived)
 };
 
@@ -54,6 +56,8 @@ export const defaultSettings: Settings = {
   gulpCups: [2, 5, 10],
   pet: DEFAULT_PET,
   petName: '',
+  sfxEnabled: true,
+  musicEnabled: true,
   shop: emptyShop,
 };
 
@@ -108,6 +112,8 @@ export function parseState(raw: unknown): State | null {
   // Unknown creatures (e.g. from a newer app version) fall back to the default instead of rejecting the backup.
   settings.pet = isPetId(s.pet) ? s.pet : DEFAULT_PET;
   settings.petName = cleanPetName(s.petName);
+  if (typeof s.sfxEnabled === 'boolean') settings.sfxEnabled = s.sfxEnabled;
+  if (typeof s.musicEnabled === 'boolean') settings.musicEnabled = s.musicEnabled;
   settings.shop = parseShop(s.shop);
   return { entries, settings };
 }

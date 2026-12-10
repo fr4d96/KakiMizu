@@ -5,6 +5,7 @@ import { applyBackup, exportBackup, readBackup } from '../lib/backup';
 import { isIOS, isStandalone, isTauri, sendTest } from '../lib/reminders';
 import { PET_NAME_MAX, petInfo, petName } from '../lib/pets';
 import { PetPicker } from './PetPicker';
+import { playSfx } from '../lib/sound';
 
 type Props = {
   open: boolean;
@@ -70,6 +71,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
       setBackupMsg(`Welcome back! ${petName(settings)} remembers everything 💙`);
     } catch (e) {
       setBackupMsg((e as Error).message);
+      playSfx('error');
     }
   };
 
@@ -102,154 +104,197 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
         <div className="sheet-handle" />
         <h2>Settings</h2>
 
-        <h3 className="sheet-sub">Your pet</h3>
-        <PetPicker value={settings.pet} onChange={(pet) => onChange({ pet })} />
-        <div className="row">
-          <label htmlFor="pet-name">Name</label>
-          <input
-            id="pet-name"
-            className="name-input"
-            type="text"
-            autoComplete="off"
-            autoCapitalize="words"
-            enterKeyHint="done"
-            maxLength={PET_NAME_MAX}
-            placeholder={petInfo(settings.pet).name}
-            value={settings.petName}
-            onChange={(e) => onChange({ petName: e.target.value.slice(0, PET_NAME_MAX) })}
-            onBlur={(e) => {
-              const v = e.target.value.replace(/\s+/g, ' ').trim();
-              if (v !== settings.petName) onChange({ petName: v });
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') e.currentTarget.blur();
-            }}
-          />
-        </div>
-
-        <div className="row">
-          <label>Measure in</label>
-          <div className="seg" role="radiogroup" aria-label="Measure in">
-            {(['ml', 'gulps'] as Unit[]).map((u) => (
-              <button key={u} role="radio" aria-checked={settings.unit === u} className={settings.unit === u ? 'on' : ''} onClick={() => onChange({ unit: u })}>
-                {u === 'ml' ? 'ml' : 'Sips'}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {gulps && (
-          <>
+        <section className="set-group">
+          <h3 className="set-title">Your pet</h3>
+          <PetPicker value={settings.pet} onChange={(pet) => onChange({ pet })} />
+          <div className="set-card">
             <div className="row">
-              <label>Sip size</label>
-              <select value={settings.gulpMl} onChange={(e) => onChange({ gulpMl: Number(e.target.value) })}>
-                {GULP_SIZES.map((g) => (
-                  <option key={g.ml} value={g.ml}>
-                    {g.label} (~{g.ml} ml)
-                  </option>
-                ))}
-              </select>
+              <label htmlFor="pet-name">Name</label>
+              <input
+                id="pet-name"
+                className="name-input"
+                type="text"
+                autoComplete="off"
+                autoCapitalize="words"
+                enterKeyHint="done"
+                maxLength={PET_NAME_MAX}
+                placeholder={petInfo(settings.pet).name}
+                value={settings.petName}
+                onChange={(e) => onChange({ petName: e.target.value.slice(0, PET_NAME_MAX) })}
+                onBlur={(e) => {
+                  const v = e.target.value.replace(/\s+/g, ' ').trim();
+                  if (v !== settings.petName) onChange({ petName: v });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                }}
+              />
             </div>
-            <p className="hint">
-              Not sure how much you drink? Just count your sips. One sip of water from a glass is roughly {settings.gulpMl} ml.
-            </p>
-          </>
-        )}
-
-        <div className="row">
-          <label>Daily goal</label>
-          <div className="stepper">
-            <button onClick={() => stepGoal(-1)} aria-label="Decrease goal">−</button>
-            <strong>
-              {goalShown.toLocaleString()} {unitLabel(goalShown, settings)}
-            </strong>
-            <button onClick={() => stepGoal(1)} aria-label="Increase goal">+</button>
           </div>
-        </div>
-        {gulps && <p className="hint">≈ {settings.goal.toLocaleString()} ml</p>}
+        </section>
 
-        <div className="row">
-          <label>Reminders</label>
-          <button className={`switch ${settings.remind ? 'on' : ''}`} onClick={toggle} disabled={busy} aria-pressed={settings.remind}>
-            <span />
-          </button>
-        </div>
-
-        {needsInstall && (
-          <p className="hint">
-            📲 On iPhone, reminders only work after you install KakiMizu: tap <b>Share</b> → <b>Add to Home Screen</b>, then open it from your Home Screen.
-          </p>
-        )}
-
-        <div className={`remind-opts ${settings.remind ? '' : 'dim'}`}>
-          <div className="row">
-            <label>From</label>
-            <input type="time" value={settings.start} onChange={(e) => onChange({ start: e.target.value })} />
-          </div>
-          <div className="row">
-            <label>Until</label>
-            <input type="time" value={settings.end} onChange={(e) => onChange({ end: e.target.value })} />
-          </div>
-          <div className="row">
-            <label>Every</label>
-            <select value={settings.interval} onChange={(e) => onChange({ interval: Number(e.target.value) })}>
-              {[30, 45, 60, 90, 120, 180].map((m) => (
-                <option key={m} value={m}>
-                  {m < 60 ? `${m} min` : `${m / 60} hr${m > 60 ? 's' : ''}`}
-                </option>
-              ))}
-            </select>
-          </div>
-          {settings.remind && (
-            <button className="ghost" onClick={test}>
-              Send a test notification
-            </button>
-          )}
-        </div>
-
-        {msg && <p className="hint">{msg}</p>}
-
-        <div className="row">
-          <label>Quick sizes{gulps ? ' (sips)' : ' (ml)'}</label>
-          <div className="cups-edit">
-            {gulps
-              ? settings.gulpCups.map((c, i) => (
-                  <NumberDraft
-                    key={i}
-                    value={c}
-                    min={1}
-                    max={50}
-                    step={1}
-                    onCommit={(n) => {
-                      const gulpCups = [...settings.gulpCups];
-                      gulpCups[i] = n;
-                      onChange({ gulpCups });
-                    }}
-                  />
-                ))
-              : settings.cups.map((c, i) => (
-                  <NumberDraft
-                    key={i}
-                    value={c}
-                    min={50}
-                    max={1500}
-                    step={50}
-                    onCommit={(n) => {
-                      const cups = [...settings.cups];
-                      cups[i] = n;
-                      onChange({ cups });
-                    }}
-                  />
+        <section className="set-group">
+          <h3 className="set-title">Drinking</h3>
+          <div className="set-card">
+            <div className="row">
+              <label>Measure in</label>
+              <div className="seg" role="radiogroup" aria-label="Measure in">
+                {(['ml', 'gulps'] as Unit[]).map((u) => (
+                  <button key={u} role="radio" aria-checked={settings.unit === u} className={settings.unit === u ? 'on' : ''} onClick={() => onChange({ unit: u })}>
+                    {u === 'ml' ? 'ml' : 'Sips'}
+                  </button>
                 ))}
+              </div>
+            </div>
+            {gulps && (
+              <div className="row">
+                <label>Sip size</label>
+                <select value={settings.gulpMl} onChange={(e) => onChange({ gulpMl: Number(e.target.value) })}>
+                  {GULP_SIZES.map((g) => (
+                    <option key={g.ml} value={g.ml}>
+                      {g.label} (~{g.ml} ml)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="row">
+              <label>
+                Daily goal
+                {gulps && <small>≈ {settings.goal.toLocaleString()} ml</small>}
+              </label>
+              <div className="stepper">
+                <button onClick={() => stepGoal(-1)} aria-label="Decrease goal">−</button>
+                <strong>
+                  {goalShown.toLocaleString()} {unitLabel(goalShown, settings)}
+                </strong>
+                <button onClick={() => stepGoal(1)} aria-label="Increase goal">+</button>
+              </div>
+            </div>
+            <div className="row">
+              <label>
+                Quick-add
+                <small>in {gulps ? 'sips' : 'ml'}</small>
+              </label>
+              <div className="cups-edit">
+                {gulps
+                  ? settings.gulpCups.map((c, i) => (
+                      <NumberDraft
+                        key={i}
+                        value={c}
+                        min={1}
+                        max={50}
+                        step={1}
+                        onCommit={(n) => {
+                          const gulpCups = [...settings.gulpCups];
+                          gulpCups[i] = n;
+                          onChange({ gulpCups });
+                        }}
+                      />
+                    ))
+                  : settings.cups.map((c, i) => (
+                      <NumberDraft
+                        key={i}
+                        value={c}
+                        min={50}
+                        max={1500}
+                        step={50}
+                        onCommit={(n) => {
+                          const cups = [...settings.cups];
+                          cups[i] = n;
+                          onChange({ cups });
+                        }}
+                      />
+                    ))}
+              </div>
+            </div>
           </div>
-        </div>
+          {gulps && <p className="set-foot">Not sure how much you drink? Just count your sips. One sip from a glass is roughly {settings.gulpMl} ml.</p>}
+        </section>
 
-        <h3 className="sheet-sub">Backup</h3>
-        <p className="backup-note">Your history lives only on this device. Save a backup to move it or keep it safe.</p>
-        <div className="backup-btns">
-          <button className="ghost" onClick={doExport}>Export backup</button>
-          <button className="ghost" onClick={() => fileRef.current?.click()}>Import backup</button>
-        </div>
+        <section className="set-group">
+          <h3 className="set-title">Reminders</h3>
+          <div className="set-card">
+            <div className="row">
+              <label>Remind me to drink</label>
+              <button className={`switch ${settings.remind ? 'on' : ''}`} onClick={toggle} disabled={busy} aria-pressed={settings.remind} aria-label="Reminders">
+                <span />
+              </button>
+            </div>
+            {settings.remind && (
+              <>
+                <div className="row">
+                  <label>From</label>
+                  <input type="time" value={settings.start} onChange={(e) => onChange({ start: e.target.value })} />
+                </div>
+                <div className="row">
+                  <label>Until</label>
+                  <input type="time" value={settings.end} onChange={(e) => onChange({ end: e.target.value })} />
+                </div>
+                <div className="row">
+                  <label>Every</label>
+                  <select value={settings.interval} onChange={(e) => onChange({ interval: Number(e.target.value) })}>
+                    {[30, 45, 60, 90, 120, 180].map((m) => (
+                      <option key={m} value={m}>
+                        {m < 60 ? `${m} min` : `${m / 60} hr${m > 60 ? 's' : ''}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button className="row row-btn" onClick={test}>
+                  Send a test notification
+                </button>
+              </>
+            )}
+          </div>
+          {needsInstall && (
+            <p className="set-foot">
+              📲 On iPhone, reminders only work after you install KakiMizu: tap <b>Share</b> → <b>Add to Home Screen</b>, then open it from your Home Screen.
+            </p>
+          )}
+          {msg && <p className="set-foot">{msg}</p>}
+        </section>
+
+        <section className="set-group">
+          <h3 className="set-title">Sound</h3>
+          <div className="set-card">
+            <div className="row">
+              <label>Sound effects</label>
+              <button className={`switch ${settings.sfxEnabled ? 'on' : ''}`} onClick={() => onChange({ sfxEnabled: !settings.sfxEnabled })} aria-pressed={settings.sfxEnabled} aria-label="Sound effects">
+                <span />
+              </button>
+            </div>
+            <div className="row">
+              <label>Background music</label>
+              <button className={`switch ${settings.musicEnabled ? 'on' : ''}`} onClick={() => onChange({ musicEnabled: !settings.musicEnabled })} aria-pressed={settings.musicEnabled} aria-label="Background music">
+                <span />
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section className="set-group">
+          <h3 className="set-title">Backup &amp; data</h3>
+          <div className="set-card">
+            <button className="row row-btn" onClick={doExport}>Export backup</button>
+            <button className="row row-btn" onClick={() => fileRef.current?.click()}>Import backup</button>
+            {onReplayWalkthrough && (
+              <button className="row row-btn" onClick={onReplayWalkthrough}>
+                Replay walkthrough
+              </button>
+            )}
+            <button
+              className="row row-btn row-danger"
+              onClick={() => {
+                if (confirm('Erase all your water history? Your coins and shop items go with it.')) onReset();
+              }}
+            >
+              Reset history
+            </button>
+          </div>
+          <p className="set-foot">{backupMsg ?? 'Your history lives only on this device. Save a backup to move it or keep it safe.'}</p>
+        </section>
+
         <input
           ref={fileRef}
           type="file"
@@ -260,22 +305,6 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
             e.target.value = '';
           }}
         />
-        {backupMsg && <p className="hint">{backupMsg}</p>}
-
-        {onReplayWalkthrough && (
-          <button className="ghost" onClick={onReplayWalkthrough}>
-            Replay walkthrough
-          </button>
-        )}
-
-        <button
-          className="danger"
-          onClick={() => {
-            if (confirm('Erase all your water history? Your coins and shop items go with it.')) onReset();
-          }}
-        >
-          Reset history
-        </button>
         <button className="primary" onClick={onClose}>
           Done
         </button>
