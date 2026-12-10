@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Orb } from './components/Orb';
+import { Orb, petBox } from './components/Orb';
 import { WeekChart } from './components/WeekChart';
 import { SettingsSheet } from './components/SettingsSheet';
 import { Confetti } from './components/Confetti';
@@ -256,6 +256,14 @@ export default function App() {
   );
 
   const canRevive = coins >= REVIVE_COST;
+  // Put the count (and Revive) in the bigger free space above or below the pet, so it never covers its face.
+  const countSpot = useMemo(() => {
+    const pb = petBox(pct);
+    const above = { top: 26, bottom: pb.top - 4 }; // inside the rim (orb coords, 300 tall)
+    const below = { top: pb.bottom + 4, bottom: 270 }; // the rim curves in near the bottom
+    const r = below.bottom - below.top >= above.bottom - above.top ? below : above;
+    return { top: `${(r.top / 300) * 100}%`, height: `${((r.bottom - r.top) / 300) * 100}%` };
+  }, [pct]);
   const revive = () => {
     if (!canRevive) return;
     changeSettings({ shop: { ...s.shop, spent: s.shop.spent + REVIVE_COST } });
@@ -403,14 +411,16 @@ export default function App() {
                 {fmtReminder(nextAt, now)}
               </button>
             )}
-            <div className="tank-center">
+            <div className="tank-center" style={countSpot}>
               <div className="readout">
                 <span className="big">{shown.toLocaleString()}</span>
                 <span className="of">/ {goalShown.toLocaleString()} {unitLabel(goalShown, s)}</span>
               </div>
-              <div className="progress" aria-hidden="true">
-                <div className="progress-fill" style={{ width: `${Math.min(100, pct * 100)}%` }} />
-              </div>
+              {mood !== 'overfed' && (
+                <div className="progress" aria-hidden="true">
+                  <div className="progress-fill" style={{ width: `${Math.min(100, pct * 100)}%` }} />
+                </div>
+              )}
               {mood === 'overfed' && (
                 <button className="revive-btn" data-sfx="none" onClick={revive} disabled={!canRevive}>
                   💫 Revive {name}

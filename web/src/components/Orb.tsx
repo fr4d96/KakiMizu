@@ -15,14 +15,25 @@ function wavePath(width: number, amp: number, wavelength: number, y0: number, de
   return d;
 }
 
-export function Orb({ pct, mood, bump, splash, pet, wear, tank = [] }: Props) {
-  const has = (id: TankId) => tank.includes(id);
+/** Where the pet floats for a fill level: its centre y and scale, in orb coordinates (300×300). */
+function petPos(pct: number) {
   const p = Math.max(0, Math.min(1, pct));
   // Water surface y in orb coordinates (300×300, circle r=132 centered at 150,150).
   const level = 286 - p * 196;
   // The pet floats at the surface, but sits on the bottom when the orb is nearly empty.
   const mizuY = Math.min(208, Math.max(106, level - 6));
-  const scale = 0.78 + 0.22 * p;
+  return { p, level, mizuY, scale: 0.78 + 0.22 * p };
+}
+
+/** The pet's rough top and bottom (antenna to belly) in orb coordinates, so overlays can keep clear of it. */
+export function petBox(pct: number): { top: number; bottom: number } {
+  const { mizuY, scale } = petPos(pct);
+  return { top: mizuY - 62 * scale, bottom: mizuY + 44 * scale };
+}
+
+export function Orb({ pct, mood, bump, splash, pet, wear, tank = [] }: Props) {
+  const has = (id: TankId) => tank.includes(id);
+  const { p, level, mizuY, scale } = petPos(pct);
 
   const back = useMemo(() => wavePath(600, 9, 150, 0, 340), []);
   const front = useMemo(() => wavePath(600, 7, 120, 0, 340), []);

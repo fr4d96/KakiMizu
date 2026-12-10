@@ -26,7 +26,7 @@ html { background: var(--bg2); min-height: 100%; }
 html, body, #root { min-height: 100vh; min-height: 100dvh; }
 body {
   margin: 0;
-  font-family: ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-family: 'Fredoka', ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   color: var(--text);
   background:
     radial-gradient(rgba(255, 255, 255, 0.07) 1.5px, transparent 1.6px) 0 0 / 22px 22px,
@@ -44,7 +44,9 @@ input, select { font: inherit; color: inherit; }
   margin: 0 auto;
   min-height: 100vh;
   min-height: 100dvh;
-  padding: calc(var(--sat) + 26px) calc(var(--sar) + 18px) max(calc(var(--sab) + 4px), 20px) calc(var(--sal) + 18px);
+  /* Bottom: iOS 26 blurs ~60pt at the bottom edge of an installed web app (home indicator + a fade),
+     which cut the sip buttons in half on a real iPhone 17. Keep the buttons above it. */
+  padding: calc(var(--sat) + 26px) calc(var(--sar) + 18px) max(calc(var(--sab) + 30px), 20px) calc(var(--sal) + 18px);
   overflow-x: hidden;
 }
 
@@ -662,7 +664,7 @@ h1 span { color: var(--sun); }
 /* Fit the whole play area on one screen so the sip buttons need no scrolling:
    the orb takes whatever height is left after the two top rows, the bubble, the XP strip, the status line
    and the buttons (the count and progress bar live inside the tank). */
-.orb-wrap { width: min(86vw, 350px, calc(var(--app-h, 100dvh) - 524px)); min-width: 200px; }
+.orb-wrap { width: min(86vw, 350px, calc(var(--app-h, 100dvh) - 550px)); min-width: 200px; }
 /* Whatever height is still left (taller phones, wide-capped tank) goes above the sip buttons,
    so they always sit at the bottom instead of leaving a gap under them. */
 .app { display: flex; flex-direction: column; }
@@ -740,12 +742,15 @@ html, body { position: fixed; inset: 0; overflow: hidden; overscroll-behavior: n
 @media (prefers-reduced-motion: reduce) { .app-title span { animation: none; } }
 
 .tank-center {
-  position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 10px; padding-top: 22%; pointer-events: none;
+  /* top/height come from App: the free space above or below the pet, whichever is bigger at this water level */
+  position: absolute; left: 0; right: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; pointer-events: none;
 }
+.tank-center > * { flex-shrink: 0; } /* never squash the button; overflow spills evenly instead */
 .tank-center .readout { margin: 0; text-shadow: 0 2px 0 var(--ink), 0 0 12px rgba(10, 20, 60, 0.45); }
 .tank-center .readout .of { color: #fff; opacity: 0.9; }
-.tank-center .progress { width: 58%; margin: -4px 0 0; }
+.tank-center .progress { width: 50%; height: 14px; border-width: 2px; margin: -6px 0 0; }
+.tank-center .readout .big { font-size: 2.5rem; }
 /* Level / XP strip, moved under the tank where the count used to be. */
 .hud.hud-under { margin: 14px 0 0; }
 /* Revive button: centred in the tank while the pet is fainted from overdrinking */

@@ -1,7 +1,10 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
-import '@fontsource/fredoka/latin-700.css'; // the KakiMizu title only: bundled, so it works offline
+// Fredoka for the whole app, bundled so it works offline. It tops out at 700, which also serves the 800/900 the CSS asks for.
+import '@fontsource/fredoka/latin-500.css';
+import '@fontsource/fredoka/latin-600.css';
+import '@fontsource/fredoka/latin-700.css';
 import './styles.css';
 import { isIOS, isStandalone, registerServiceWorker } from './lib/reminders';
 
