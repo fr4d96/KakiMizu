@@ -1,4 +1,6 @@
 import { useEffect, useReducer } from 'react';
+import { DEFAULT_PET, cleanPetName, isPetId, type PetId } from './pets';
+import { emptyShop, parseShop, type Shop } from './shop';
 
 export type Entry = { id: string; t: number; ml: number };
 
@@ -14,6 +16,9 @@ export type Settings = {
   unit: Unit;            // how amounts are shown and entered (always stored as ml)
   gulpMl: number;        // estimated ml in one gulp
   gulpCups: number[];    // quick-add sizes in gulps
+  pet: PetId;            // which water creature you raise
+  petName: string;       // your name for it ('' = the creature's default name)
+  shop: Shop;            // coins spent + items owned / worn / switched on (coins earned are derived)
 };
 
 /** Rough gulp sizes: an adult swallow from a glass is roughly 20–45 ml. */
@@ -47,6 +52,9 @@ export const defaultSettings: Settings = {
   unit: 'ml',
   gulpMl: 30,
   gulpCups: [2, 5, 10],
+  pet: DEFAULT_PET,
+  petName: '',
+  shop: emptyShop,
 };
 
 const initial: State = { entries: {}, settings: defaultSettings };
@@ -97,6 +105,10 @@ export function parseState(raw: unknown): State | null {
   if (s.unit === 'ml' || s.unit === 'gulps') settings.unit = s.unit;
   if (isNum(s.gulpMl) && s.gulpMl >= 5 && s.gulpMl <= 200) settings.gulpMl = s.gulpMl;
   if (Array.isArray(s.gulpCups) && s.gulpCups.length && s.gulpCups.every(isNum)) settings.gulpCups = s.gulpCups;
+  // Unknown creatures (e.g. from a newer app version) fall back to the default instead of rejecting the backup.
+  settings.pet = isPetId(s.pet) ? s.pet : DEFAULT_PET;
+  settings.petName = cleanPetName(s.petName);
+  settings.shop = parseShop(s.shop);
   return { entries, settings };
 }
 
@@ -118,10 +130,11 @@ function load(): State {
     const raw = localStorage.getItem(KEY);
     if (!raw) return initial;
     const parsed = JSON.parse(raw) as Partial<State>;
-    return {
-      entries: parsed.entries ?? {},
-      settings: { ...defaultSettings, ...(parsed.settings ?? {}) },
-    };
+    const settings: Settings = { ...defaultSettings, ...(parsed.settings ?? {}) };
+    if (!isPetId(settings.pet)) settings.pet = DEFAULT_PET;
+    settings.petName = cleanPetName(settings.petName);
+    settings.shop = parseShop(settings.shop);
+    return { entries: parsed.entries ?? {}, settings };
   } catch {
     return initial;
   }
@@ -145,7 +158,8 @@ function reducer(state: State, a: Action): State {
     case 'replace':
       return a.state;
     case 'reset':
-      return { ...initial, settings: { ...state.settings, remind: false } };
+      // The shop goes too: its coins came from the history being erased.
+      return { ...initial, settings: { ...state.settings, remind: false, shop: emptyShop } };
   }
 }
 
@@ -212,23 +226,61 @@ export function lastNDays(n: number): Date[] {
   return out;
 }
 
-export type Mood = 'sleepy' | 'meh' | 'happy' | 'ecstatic';
+export type Mood = 'fainted' | 'parched' | 'thirsty' | 'sleepy' | 'meh' | 'happy' | 'ecstatic' | 'stuffed' | 'overfed';
 
-export function moodFor(pct: number): Mood {
+/** Share of the goal where the pet starts feeling full, and where they faint from drinking too much. */
+export const STUFFED_AT = 1.25;
+export const OVERFED_AT = 1.5;
+/** How far behind the day's pace (as a share of the goal) before the pet starts to suffer. */
+export const THIRSTY_BEHIND = 0.2;
+export const PARCHED_BEHIND = 0.4;
+
+const minutes = (hhmm: string) => {
+  const [h, m] = hhmm.split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+};
+
+/**
+ * Share of the daily goal you'd have drunk by `now` at an even pace through the
+ * day window (Settings start → end, the same window reminders use). 0 before
+ * the window opens, 1 after it closes.
+ */
+export function expectedShare(s: Pick<Settings, 'start' | 'end'>, now: Date = new Date()): number {
+  const a = minutes(s.start);
+  const b = minutes(s.end);
+  if (b <= a) return 0; // odd window: don't judge pace
+  const t = now.getHours() * 60 + now.getMinutes();
+  return Math.max(0, Math.min(1, (t - a) / (b - a)));
+}
+
+/** `expected` is expectedShare() for now; leave it at 0 to judge by amount only. */
+export function moodFor(pct: number, expected = 0): Mood {
+  if (pct <= 0) return 'fainted'; // no water at all today: the pet is KO'd until you drink
+  if (pct > OVERFED_AT) return 'overfed';
+  if (pct >= STUFFED_AT) return 'stuffed';
   if (pct >= 1) return 'ecstatic';
+  const behind = expected - pct;
+  if (behind >= PARCHED_BEHIND) return 'parched';
+  if (behind >= THIRSTY_BEHIND) return 'thirsty';
   if (pct >= 0.6) return 'happy';
   if (pct >= 0.25) return 'meh';
   return 'sleepy';
 }
 
 const lines: Record<Mood, string[]> = {
+  fainted: ['x_x … water… please…', '{name} dried out and fainted! Drink to revive 💧', '*faint dusty gurgle*', 'So… thirsty… x_x'],
+  parched: ['I’m drying up… 🥵', 'My scales are cracking!', 'Water… WATER! 🏜️', 'Can’t… swim… too dry…'],
+  thirsty: ['Pant pant… so thirsty 💦', 'Hey, we’re falling behind!', 'A glass would really help…', 'My fins are drooping…'],
   sleepy: ['So… dry… 🥱', 'A tiny sip would wake me up!', 'My fins are crinkly. Water please?', 'Is it bath time yet?'],
   meh: ['Ooh, that helped!', 'Keep the waves coming 🌊', 'I can almost swim now!', 'Halfway to splashville.'],
   happy: ['Now we’re floating! ✨', 'Look at me paddle!', 'You’re a hydration hero.', 'Just a few more sips!'],
+  stuffed: ['Oof… I’m so full 😵 no more please!', 'My belly is sloshing 🫃', 'Any more and I’ll overflow!', 'Let me float it off for a bit…'],
+  overfed: ['Too… much… water… x_x', '{name} is waterlogged and fainted 🤢', '*bloated gurgle*', 'Ugh… see you tomorrow…'],
   ecstatic: ['GOAL! I’m glowing! 🎉', 'Best. Day. Ever.', 'Full tank, full heart 💙', 'We did it, partner!'],
 };
 
-export function lineFor(mood: Mood, seed: number): string {
+/** A speech-bubble line; `{name}` becomes the pet's name. */
+export function lineFor(mood: Mood, seed: number, name: string): string {
   const l = lines[mood];
-  return l[Math.abs(seed) % l.length];
+  return l[Math.abs(seed) % l.length].replace('{name}', name);
 }

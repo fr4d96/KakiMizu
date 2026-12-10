@@ -3,6 +3,8 @@ import { useSheetDrag } from '../lib/useSheetDrag';
 import { GULP_SIZES, inUnit, unitLabel, type Settings, type Unit } from '../lib/store';
 import { applyBackup, exportBackup, readBackup } from '../lib/backup';
 import { isIOS, isStandalone, isTauri, sendTest } from '../lib/reminders';
+import { PET_NAME_MAX, petInfo, petName } from '../lib/pets';
+import { PetPicker } from './PetPicker';
 
 type Props = {
   open: boolean;
@@ -65,7 +67,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
       const when = b.exportedAt ? b.exportedAt.toLocaleDateString(undefined, { dateStyle: 'medium' }) : 'an unknown date';
       if (!confirm(`Replace your current history with this backup from ${when}? This can't be undone.`)) return;
       applyBackup(b, settings);
-      setBackupMsg('Welcome back! Mizu remembers everything 💙');
+      setBackupMsg(`Welcome back! ${petName(settings)} remembers everything 💙`);
     } catch (e) {
       setBackupMsg((e as Error).message);
     }
@@ -89,7 +91,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
   };
 
   const test = async () => {
-    const ok = await sendTest();
+    const ok = await sendTest(settings);
     setMsg(ok ? 'Test sent — check your notifications.' : 'Could not reach the server.');
   };
 
@@ -99,6 +101,31 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
       <div className="sheet" ref={sheetRef} role="dialog" aria-label="Settings">
         <div className="sheet-handle" />
         <h2>Settings</h2>
+
+        <h3 className="sheet-sub">Your pet</h3>
+        <PetPicker value={settings.pet} onChange={(pet) => onChange({ pet })} />
+        <div className="row">
+          <label htmlFor="pet-name">Name</label>
+          <input
+            id="pet-name"
+            className="name-input"
+            type="text"
+            autoComplete="off"
+            autoCapitalize="words"
+            enterKeyHint="done"
+            maxLength={PET_NAME_MAX}
+            placeholder={petInfo(settings.pet).name}
+            value={settings.petName}
+            onChange={(e) => onChange({ petName: e.target.value.slice(0, PET_NAME_MAX) })}
+            onBlur={(e) => {
+              const v = e.target.value.replace(/\s+/g, ' ').trim();
+              if (v !== settings.petName) onChange({ petName: v });
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+            }}
+          />
+        </div>
 
         <div className="row">
           <label>Measure in</label>
@@ -244,7 +271,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
         <button
           className="danger"
           onClick={() => {
-            if (confirm('Erase all your water history?')) onReset();
+            if (confirm('Erase all your water history? Your coins and shop items go with it.')) onReset();
           }}
         >
           Reset history

@@ -1,29 +1,32 @@
-import { dayKey, lastNDays, totalFor, type State } from '../lib/store';
+import { weekMap } from '../lib/game';
+import type { State } from '../lib/store';
 
-const fmt = new Intl.DateTimeFormat(undefined, { weekday: 'narrow' });
+const fmt = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
 
+/** The last 7 days as a level-select path: each day is a node with 0–3 stars. */
 export function WeekChart({ state }: { state: State }) {
-  const goal = state.settings.goal;
-  const days = lastNDays(7);
-  const today = dayKey();
+  const days = weekMap(state);
+  const earned = days.reduce((n, d) => n + d.stars, 0);
   return (
-    <section className="card week">
-      <h3>This week</h3>
-      <div className="bars">
-        {days.map((d, i) => {
-          const k = dayKey(d);
-          const v = totalFor(state, k);
-          const h = Math.min(1, v / goal);
-          return (
-            <div key={k} className={`bar ${k === today ? 'today' : ''} ${v >= goal ? 'done' : ''}`}>
-              <div className="bar-track">
-                <div className="bar-fill" style={{ height: `${Math.max(4, h * 100)}%`, animationDelay: `${i * 60}ms` }} />
-              </div>
-              <span>{fmt.format(d)}</span>
-            </div>
-          );
-        })}
+    <section className="card panel week">
+      <div className="panel-head">
+        <h3>🗺️ Week map</h3>
+        <span className="pill">⭐ {earned}/21</span>
       </div>
+      <ol className="map">
+        {days.map((d, i) => (
+          <li key={d.key} className={`node s${d.stars} ${d.today ? 'today' : ''}`} style={{ animationDelay: `${i * 60}ms` }}>
+            <span className="stars" aria-label={`${d.stars} of 3 stars`}>
+              {[0, 1, 2].map((s) => (
+                <span key={s} className={s < d.stars ? 'on' : ''}>★</span>
+              ))}
+            </span>
+            <span className="dot">{d.today ? '💧' : d.stars === 3 ? '👑' : d.date.getDate()}</span>
+            <span className="day">{d.today ? 'Today' : fmt.format(d.date)}</span>
+          </li>
+        ))}
+      </ol>
+      <p className="map-key">★ half the goal · ★★ goal · ★★★ goal + all quests</p>
     </section>
   );
 }

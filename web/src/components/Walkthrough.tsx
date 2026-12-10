@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { isStandalone, isTauri } from '../lib/reminders';
 import { installMode, installNow, onInstallChange, dismissInstall, type InstallMode } from '../lib/install';
 import { AndroidSteps, IosSteps, MacSteps } from './InstallPrompt';
+import { PetPicker } from './PetPicker';
+import { petName } from '../lib/pets';
+import type { Settings } from '../lib/store';
 
 const SEEN_KEY = 'mizu.walkthroughSeen';
 
@@ -23,21 +26,28 @@ function markSeen() {
   }
 }
 
-const BASE_STEPS: Step[] = [
+/** Steps with the pet's current name filled in. */
+const baseSteps = (name: string): Step[] => [
+  {
+    icon: '🥚',
+    title: 'Pick your buddy',
+    body: 'Choose the water creature you’ll raise. You can switch or rename them anytime in Settings.',
+    picker: true,
+  },
   {
     icon: '💧',
-    title: 'Log every sip',
-    body: 'Tap a quick-add button (like +250 ml) to log water for today. Need another amount? Tap Custom to pick your own. Added by mistake? Remove it from the Today list.',
+    title: `Keep ${name} hydrated`,
+    body: `Tap a 💧 button after you drink to log it. Fall behind your day’s pace and ${name} gets thirsty, then dries out, and with no water at all they faint! Don’t overdo it either: past 150% of your goal they get waterlogged. Need another amount? Tap Custom. Added by mistake? Remove it from the Sip log.`,
   },
   {
     icon: '🫧',
-    title: 'Fill up Mizu',
-    body: 'The orb fills as you head toward your daily goal, and Mizu cheers you on. Hit the goal to see a little celebration, and keep your 🔥 streak going.',
+    title: `Fill up ${name}`,
+    body: `The orb fills as you head toward your daily goal, and ${name} cheers you on. Hit the goal to see a little celebration, and keep your 🔥 streak going.`,
   },
   {
-    icon: '📊',
-    title: 'Watch your week',
-    body: 'The week chart shows how much you drank each day. Bars turn green on days you reached your goal.',
+    icon: '🎮',
+    title: 'Level up & earn stars',
+    body: `Every sip earns XP to level up ${name}. Clear the 3 daily quests for bonus XP, and collect up to ★★★ per day on the week map.`,
   },
   {
     icon: '⚙️',
@@ -46,12 +56,12 @@ const BASE_STEPS: Step[] = [
   },
 ];
 
-type Step = { icon: string; title: string; body: string; install?: InstallMode };
+type Step = { icon: string; title: string; body: string; install?: InstallMode; picker?: boolean };
 
 /** Last step, tailored to what this browser can do. None where installing isn't possible (e.g. Firefox). */
-function installStep(mode: InstallMode | null): Step[] {
+function installStep(mode: InstallMode | null, name: string): Step[] {
   if (mode === 'native')
-    return [{ icon: '📲', title: 'Add to Home Screen', body: 'One tap and KakiMizu opens full screen like an app, works offline, and Mizu can remind you to drink.', install: mode }];
+    return [{ icon: '📲', title: 'Add to Home Screen', body: `One tap and KakiMizu opens full screen like an app, works offline, and ${name} can remind you to drink.`, install: mode }];
   if (mode === 'android')
     return [{ icon: '📲', title: 'Add to Home Screen', body: 'Open full screen like an app, work offline, and get drink reminders. Three quick taps:', install: mode }];
   if (mode === 'ios')
@@ -61,11 +71,14 @@ function installStep(mode: InstallMode | null): Step[] {
   return [];
 }
 
-export function Walkthrough({ open, onClose }: { open: boolean; onClose: () => void }) {
+type Props = { open: boolean; onClose: () => void; settings: Settings; onChange: (patch: Partial<Settings>) => void };
+
+export function Walkthrough({ open, onClose, settings, onChange }: Props) {
   const [i, setI] = useState(0);
   const [mode, setMode] = useState<InstallMode | null>(installMode);
   const [busy, setBusy] = useState(false);
-  const STEPS = [...BASE_STEPS, ...installStep(mode)];
+  const name = petName(settings);
+  const STEPS = [...baseSteps(name), ...installStep(mode, name)];
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const last = i === STEPS.length - 1;
@@ -136,6 +149,7 @@ export function Walkthrough({ open, onClose }: { open: boolean; onClose: () => v
   if (step.install === 'ios') body = <IosSteps />;
   else if (step.install === 'android') body = <AndroidSteps />;
   else if (step.install === 'mac-safari') body = <MacSteps />;
+  else if (step.picker) body = <PetPicker value={settings.pet} onChange={(pet) => onChange({ pet })} />;
 
   return (
     <div className="walk-wrap">

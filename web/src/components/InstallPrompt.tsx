@@ -24,7 +24,7 @@ function detectMode(): InstallMode | null {
 }
 
 /** `hold`: another overlay (the walkthrough) is open; stay quiet until it closes. */
-export function InstallPrompt({ hold = false }: { hold?: boolean }) {
+export function InstallPrompt({ hold = false, name = 'Mizu' }: { hold?: boolean; name?: string }) {
   const [mode, setMode] = useState<InstallMode | null>(null);
   const [open, setOpen] = useState(false);
   const [steps, setSteps] = useState(false); // after "Yes" where the browser can't install by itself
@@ -92,7 +92,7 @@ export function InstallPrompt({ hold = false }: { hold?: boolean }) {
           <img src="/icons/icon-192.png?v=2" alt="" width={64} height={64} />
           <div>
             <h2>{mode === 'mac-safari' ? 'Add KakiMizu to your Dock?' : 'Add KakiMizu to your Home Screen?'}</h2>
-            <p className="muted">It opens full screen like an app, works offline, and Mizu can remind you to drink.</p>
+            <p className="muted">It opens full screen like an app, works offline, and {name} can remind you to drink.</p>
           </div>
         </div>
 

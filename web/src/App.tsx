@@ -1,12 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Orb } from './components/Orb';
 import { WeekChart } from './components/WeekChart';
 import { SettingsSheet } from './components/SettingsSheet';
 import { Confetti } from './components/Confetti';
 import { InstallPrompt } from './components/InstallPrompt';
 import { Walkthrough, shouldAutoShowWalkthrough } from './components/Walkthrough';
-import { dayKey, fmtAmount, inUnit, lineFor, moodFor, streak, totalFor, unitLabel, useStore, type Settings } from './lib/store';
+import { Quests } from './components/Quests';
+import { Coin, ShopSheet } from './components/ShopSheet';
+import { AchievementsSheet } from './components/AchievementsSheet';
+import { PanelSheet } from './components/PanelSheet';
+import { LEVEL_COINS, progressFor, type Badge } from './lib/achievements';
+import { balance } from './lib/shop';
+import { isRankUp, questsFor, weekMap } from './lib/game';
+import { OVERFED_AT, dayKey, expectedShare, fmtAmount, inUnit, lineFor, moodFor, streak, totalFor, unitLabel, useStore, type Settings } from './lib/store';
 import { disableReminders, enableReminders, syncProgress, syncSettings } from './lib/reminders';
+import { petName } from './lib/pets';
 
 function useCountUp(target: number, ms = 700) {
   const [v, setV] = useState(target);
@@ -33,17 +41,22 @@ function useCountUp(target: number, ms = 700) {
 }
 
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
-const dateFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'short' });
 
 type Flying = { id: number; x: number; y: number; dx: number; dy: number };
+type Popup = { id: number; xp: number };
+type Toast = { id: number; badge: Badge };
 
 export default function App() {
   const [state, dispatch] = useStore();
   const [today, setToday] = useState(dayKey());
+  const [now, setNow] = useState(() => new Date()); // ticks so the pet reacts as you fall behind
   const [bump, setBump] = useState(0);
   const [splash, setSplash] = useState(0);
   const [party, setParty] = useState(0);
   const [sheet, setSheet] = useState(false);
+  const [shopOpen, setShopOpen] = useState(false);
+  const [achOpen, setAchOpen] = useState(false);
+  const [panel, setPanel] = useState<null | 'quests' | 'map' | 'log'>(null);
   const [walk, setWalk] = useState(shouldAutoShowWalkthrough);
   const [custom, setCustom] = useState(false);
   const [customMl, setCustomMl] = useState(300);
@@ -53,8 +66,12 @@ export default function App() {
 
   // Roll over at midnight.
   useEffect(() => {
-    const i = setInterval(() => setToday(dayKey()), 30_000);
-    const onVis = () => setToday(dayKey());
+    const tick = () => {
+      setToday(dayKey());
+      setNow(new Date());
+    };
+    const i = setInterval(tick, 30_000);
+    const onVis = tick;
     document.addEventListener('visibilitychange', onVis);
     return () => {
       clearInterval(i);
@@ -67,7 +84,12 @@ export default function App() {
   const gulps = s.unit === 'gulps';
   const total = totalFor(state, today);
   const pct = total / goal;
-  const mood = moodFor(pct);
+  const expected = expectedShare(s, now); // where you should be by now in your day window
+  const mood = moodFor(pct, expected);
+  const behind = Math.ceil(Math.max(0, expected * goal - total) / 10) * 10; // ml to catch up with the pace, rounded up
+  const name = petName(s);
+  const limit = goal * OVERFED_AT; // past this the pet faints from overeating
+  const room = Math.max(0, limit - total);
   const shown = useCountUp(inUnit(total, s));
   const goalShown = inUnit(goal, s);
   // Quick-add buttons: always an amount in ml plus the label to show.
@@ -77,6 +99,61 @@ export default function App() {
   const customAmountMl = gulps ? customGulps * s.gulpMl : customMl;
   const entries = [...(state.entries[today] ?? [])].reverse();
   const days = streak(state);
+
+  // Game layer: all derived from the log, so undoing a drink undoes its XP too.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `today` re-runs it at midnight (streak runs end at today)
+  const prog = useMemo(() => progressFor(state), [state.entries, goal, today]);
+  const { xp, level: lv, badges } = prog;
+  const coins = balance(prog.earned, s.shop);
+  const unlocked = badges.filter((b) => b.unlocked).map((b) => b.id).join(',');
+  const quests = questsFor(state, today);
+  const questsDone = quests.filter((q) => q.done).length;
+  const unlockedCount = unlocked ? unlocked.split(',').length : 0;
+  const stars = weekMap(state).reduce((n, d) => n + d.stars, 0);
+  // "!" dots: a quest cleared or a badge unlocked since you last opened that sheet (per day for quests).
+  const [seen, setSeen] = useState(() => ({ day: today, quests: questsDone, badges: unlockedCount }));
+  const newQuest = (seen.day === today ? questsDone > seen.quests : questsDone > 0);
+  const newBadge = unlockedCount > seen.badges;
+  const openPanel = (p: 'quests' | 'map' | 'log') => {
+    setPanel(p);
+    if (p === 'quests') setSeen((x) => ({ ...x, day: today, quests: questsDone }));
+  };
+  const openAch = () => {
+    setAchOpen(true);
+    setSeen((x) => ({ ...x, badges: unlockedCount }));
+  };
+  const [popups, setPopups] = useState<Popup[]>([]);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [levelUp, setLevelUp] = useState<number | null>(null);
+  const prev = useRef({ xp, level: lv.level, unlocked });
+  const fromDrink = useRef(false); // only celebrate XP and badges from logging, not from a restored backup
+  // Runs on every log change (state.entries), so a drink that earns nothing still clears fromDrink.
+  useEffect(() => {
+    const gained = xp - prev.current.xp;
+    const leveled = lv.level > prev.current.level;
+    const before = new Set(prev.current.unlocked.split(','));
+    const fresh = badges.filter((b) => b.unlocked && !before.has(b.id));
+    const celebrate = fromDrink.current;
+    fromDrink.current = false;
+    prev.current = { xp, level: lv.level, unlocked };
+    if (!celebrate) return;
+    fresh.forEach((badge, i) => {
+      const id = Date.now() + i;
+      setTimeout(() => setToasts((t) => [...t, { id, badge }]), 600 + i * 400);
+      setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200 + i * 400);
+    });
+    if (fresh.length) navigator.vibrate?.([15, 40, 15]);
+    if (gained > 0) {
+      const id = Date.now();
+      setPopups((p) => [...p, { id, xp: gained }]);
+      setTimeout(() => setPopups((p) => p.filter((x) => x.id !== id)), 1300);
+    }
+    if (leveled) {
+      setLevelUp(lv.level);
+      setParty((p) => p + 1);
+      navigator.vibrate?.([20, 60, 20]);
+    }
+  }, [xp, lv.level, unlocked, state.entries]);
 
   // Keep server in sync so reminders stop once the goal is reached.
   const first = useRef(true);
@@ -95,6 +172,7 @@ export default function App() {
       const btn = from?.getBoundingClientRect();
       const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       const land = () => {
+        fromDrink.current = true;
         dispatch({ type: 'add', ml, day: today });
         setBump((b) => b + 1);
         setSplash((s) => s + 1);
@@ -123,6 +201,18 @@ export default function App() {
     }
   };
 
+  // Push reminders speak as the pet: tell the server when it changes. Debounced, since the name is typed live.
+  const petSynced = useRef(`${s.pet}|${name}`);
+  useEffect(() => {
+    const key = `${s.pet}|${name}`;
+    if (!s.remind || key === petSynced.current) return;
+    const t = setTimeout(() => {
+      petSynced.current = key;
+      syncSettings(s, { date: today, total, goal, gulp_ml: gulpMlFor(s) });
+    }, 800);
+    return () => clearTimeout(t);
+  }, [s.pet, name, s.remind]);
+
   const toggleRemind = async (on: boolean): Promise<string | null> => {
     if (!on) {
       await disableReminders();
@@ -132,7 +222,7 @@ export default function App() {
     const r = await enableReminders(state.settings, { date: today, total, goal, gulp_ml: gulpMlFor(s) });
     if (r.ok) {
       dispatch({ type: 'settings', patch: { remind: true } });
-      return 'Reminders on! Mizu will nudge you when you fall behind.';
+      return `Reminders on! ${name} will nudge you when you fall behind.`;
     }
     switch (r.reason) {
       case 'install':
@@ -155,9 +245,25 @@ export default function App() {
       </div>
 
       <header className="top">
-        <div>
-          <p className="date">{dateFmt.format(new Date())}</p>
-          <h1>KakiMizu</h1>
+        <div className="brand">
+          <h1 className="sr-only">KakiMizu</h1>
+          <div className="hud hud-top" aria-label={`Level ${lv.level} ${lv.rank}, ${lv.into} of ${lv.need} XP`}>
+            <span className="lv-badge" key={lv.level}>
+              <small>LV</small>
+              {lv.level}
+            </span>
+            <div className="hud-xp">
+              <div className="hud-row">
+                <b>{lv.rank}</b>
+                <span>
+                  {lv.into}/{lv.need} XP
+                </span>
+              </div>
+              <div className="xp-bar" aria-hidden="true">
+                <div className="xp-fill" style={{ width: `${(lv.into / lv.need) * 100}%` }} />
+              </div>
+            </div>
+          </div>
         </div>
         <div className="top-actions">
           <span className={`streak ${days > 0 ? 'lit' : ''}`} title="Day streak">
@@ -165,21 +271,21 @@ export default function App() {
             {days}
           </span>
           <button
-            className="icon-btn unit-btn"
-            onClick={() => changeSettings({ unit: gulps ? 'ml' : 'gulps' })}
-            aria-label={gulps ? 'Count in ml' : 'Count in sips'}
-          >
-            <svg key={s.unit} className="unit-ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              {gulps ? (
-                <path d="M12 3.5C9 7.5 6.5 10.6 6.5 14a5.5 5.5 0 0 0 11 0c0-3.4-2.5-6.5-5.5-10.5z" />
-              ) : (
-                <>
-                  <path d="M6 3h12l-1.4 16.2a2 2 0 0 1-2 1.8H9.4a2 2 0 0 1-2-1.8z" />
-                  <path d="M7.6 8h3.4M8 12h2.4M8.3 16h2.7" />
-                </>
-              )}
-            </svg>
-          </button>
+              className="icon-btn unit-btn"
+              onClick={() => changeSettings({ unit: gulps ? 'ml' : 'gulps' })}
+              aria-label={gulps ? 'Count in ml' : 'Count in sips'}
+            >
+              <svg key={s.unit} className="unit-ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                {gulps ? (
+                  <path d="M12 3.5C9 7.5 6.5 10.6 6.5 14a5.5 5.5 0 0 0 11 0c0-3.4-2.5-6.5-5.5-10.5z" />
+                ) : (
+                  <>
+                    <path d="M6 3h12l-1.4 16.2a2 2 0 0 1-2 1.8H9.4a2 2 0 0 1-2-1.8z" />
+                    <path d="M7.6 8h3.4M8 12h2.4M8.3 16h2.7" />
+                  </>
+                )}
+              </svg>
+            </button>
           <button className="icon-btn" onClick={() => setSheet(true)} aria-label="Settings">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
               <circle cx="12" cy="12" r="3" />
@@ -189,13 +295,48 @@ export default function App() {
         </div>
       </header>
 
+      <nav className="game-nav" aria-label="Game menu">
+        <button className="nav-btn" onClick={() => openPanel('quests')}>
+          {newQuest && <span className="nav-dot" aria-label="new">!</span>}
+          <span className="nav-ico">📜</span>
+          <span className="nav-label">Quests</span>
+          <span className="nav-badge">{questsDone}/{quests.length}</span>
+        </button>
+        <button className="nav-btn" onClick={() => openPanel('map')}>
+          <span className="nav-ico">🗺️</span>
+          <span className="nav-label">Map</span>
+          <span className="nav-badge">⭐{stars}/21</span>
+        </button>
+        <button className="nav-btn" onClick={() => openPanel('log')}>
+          <span className="nav-ico">💧</span>
+          <span className="nav-label">Log</span>
+          <span className="nav-badge">{entries.length} today</span>
+        </button>
+        <button className="nav-btn" onClick={openAch}>
+          {newBadge && <span className="nav-dot" aria-label="new">!</span>}
+          <span className="nav-ico">🏅</span>
+          <span className="nav-label">Badges</span>
+          <span className="nav-badge">{unlockedCount}/{badges.length}</span>
+        </button>
+        <button className="nav-btn" onClick={() => setShopOpen(true)} aria-label={`Shop, ${coins} coins`}>
+          <span className="nav-ico">🛍️</span>
+          <span className="nav-label">Shop</span>
+          <span className="nav-badge nav-coins" key={coins}><Coin small />{shortNum(coins)}</span>
+        </button>
+      </nav>
+
       <main>
         <section className="hero">
           <div className="bubble-say" key={`${mood}-${bump}`}>
-            {lineFor(mood, bump)}
+            {entries.length === 1 && (mood === 'sleepy' || mood === 'meh') ? 'I’m alive!! Thank you for the water 💧' : lineFor(mood, bump, name)}
           </div>
           <div className="orb-wrap" ref={orbRef}>
-            <Orb pct={pct} mood={mood} bump={bump} splash={splash} />
+            <Orb pct={pct} mood={mood} pet={s.pet} bump={bump} splash={splash} wear={s.shop.wear} tank={s.shop.tank} />
+            {popups.map((p) => (
+              <span key={p.id} className="xp-pop" aria-hidden="true">
+                +{p.xp} XP
+              </span>
+            ))}
           </div>
           <div className="readout">
             <span className="big">{shown.toLocaleString()}</span>
@@ -204,15 +345,30 @@ export default function App() {
           <div className="progress" aria-hidden="true">
             <div className="progress-fill" style={{ width: `${Math.min(100, pct * 100)}%` }} />
           </div>
-          <p className="sub">
-            {pct >= 1 ? 'Goal reached — Mizu is glowing! ✨' : `${fmtAmount(Math.max(0, goal - total), s, true)} to go`}
+          <p className={`sub ${mood === 'stuffed' || mood === 'thirsty' ? 'warn' : mood === 'overfed' || mood === 'parched' ? 'bad' : ''}`}>
+            {mood === 'overfed'
+              ? `${name} drank too much and is waterlogged 🤢 They’ll recover tomorrow.`
+              : mood === 'parched'
+                ? `${name} is drying out! Drink ${fmtAmount(behind, s, true)} to catch up 🥵`
+              : mood === 'thirsty'
+                ? `${name} is thirsty. ${fmtAmount(behind, s, true)} behind schedule 💦`
+              : mood === 'stuffed'
+                ? `${name} is stuffed! More than ${fmtAmount(room, s)} and they’ll faint 😵`
+                : pct >= 1
+                  ? `Goal reached — ${name} is glowing! ✨ Stop before ${fmtAmount(limit, s)}.`
+                  : `${fmtAmount(Math.max(0, goal - total), s, true)} to go`}
           </p>
         </section>
 
         <section className="quick">
           {quick.map((q, i) => (
-            <button key={i} className="cup" onClick={(e) => add(q.ml, e.currentTarget)}>
-              <CupIcon size={i} />
+            <button
+              key={i}
+              className="cup"
+              onClick={(e) => add(q.ml, e.currentTarget)}
+              aria-label={`Drink ${q.label}`}
+            >
+              <DropIcon size={i} />
               <span>{q.label}</span>
             </button>
           ))}
@@ -255,12 +411,74 @@ export default function App() {
           </button>
         </div>
 
-        <WeekChart state={state} />
+      </main>
 
-        <section className="card log">
-          <h3>Today</h3>
+      {flying.map((f) => (
+        <span
+          key={f.id}
+          className="fly-drop"
+          style={{ left: f.x, top: f.y, ['--dx' as string]: `${f.dx}px`, ['--dy' as string]: `${f.dy}px` }}
+        />
+      ))}
+
+      <Confetti fire={party} />
+
+      {levelUp !== null && (
+        <div className="levelup" role="alertdialog" aria-label={`Level up! You reached level ${levelUp}`} onClick={() => setLevelUp(null)}>
+          <div className="levelup-card">
+            <p className="levelup-kicker">LEVEL UP!</p>
+            <p className="levelup-num">{levelUp}</p>
+            <p className="levelup-rank">
+              {isRankUp(levelUp) ? `New rank unlocked: ${lv.rank}! 🎖️` : `${name} is getting stronger. Keep the waves coming 🌊`}
+            </p>
+            <p className="levelup-coins">
+              +{LEVEL_COINS} <Coin /> for the shop
+            </p>
+            <button className="primary" onClick={() => setLevelUp(null)}>
+              Yay!
+            </button>
+          </div>
+        </div>
+      )}
+
+      {toasts.length > 0 && (
+        <div className="toasts" aria-live="polite">
+          {toasts.map((t) => (
+            <button
+              key={t.id}
+              className="toast"
+              onClick={() => {
+                setToasts((x) => x.filter((y) => y.id !== t.id));
+                openAch();
+              }}
+            >
+              <span className="toast-medal">{t.badge.icon}</span>
+              <span className="toast-text">
+                <small>Achievement unlocked!</small>
+                <b>{t.badge.title}</b>
+              </span>
+              <span className="toast-coins">
+                +{t.badge.coins} <Coin small />
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <PanelSheet open={panel === 'quests'} onClose={() => setPanel(null)} label="Daily quests">
+        <Quests quests={quests} name={name} />
+      </PanelSheet>
+      <PanelSheet open={panel === 'map'} onClose={() => setPanel(null)} label="Week map">
+        <WeekChart state={state} />
+      </PanelSheet>
+      <PanelSheet open={panel === 'log'} onClose={() => setPanel(null)} label="Sip log">
+        <section className="card panel log">
+          <div className="panel-head">
+            <h3>💧 Sip log</h3>
+            {entries.length > 0 && <span className="pill">{entries.length} today</span>}
+          </div>
           {entries.length === 0 ? (
-            <p className="empty">No sips yet. Mizu is waiting by the shore…</p>
+            <p className="empty">No water yet today… {name} is drying out! Tap a glass to revive them.</p>
           ) : (
             <ul>
               {entries.map((e) => (
@@ -276,20 +494,22 @@ export default function App() {
             </ul>
           )}
         </section>
-      </main>
+      </PanelSheet>
 
-      {flying.map((f) => (
-        <span
-          key={f.id}
-          className="fly-drop"
-          style={{ left: f.x, top: f.y, ['--dx' as string]: `${f.dx}px`, ['--dy' as string]: `${f.dy}px` }}
-        />
-      ))}
+      <ShopSheet
+        open={shopOpen}
+        onClose={() => setShopOpen(false)}
+        shop={s.shop}
+        pet={s.pet}
+        name={name}
+        level={lv.level}
+        earned={prog.earned}
+        onChange={(shop) => changeSettings({ shop })}
+      />
+      <AchievementsSheet open={achOpen} onClose={() => setAchOpen(false)} badges={badges} coins={coins} />
 
-      <Confetti fire={party} />
-
-      <InstallPrompt hold={walk} />
-      <Walkthrough open={walk} onClose={() => setWalk(false)} />
+      <InstallPrompt hold={walk} name={name} />
+      <Walkthrough open={walk} onClose={() => setWalk(false)} settings={s} onChange={changeSettings} />
 
       <SettingsSheet
         open={sheet}
@@ -310,20 +530,38 @@ export default function App() {
   );
 }
 
+/** Compact count for the tiny top-row badges: 999, 1.2k, 12k. */
+function shortNum(n: number): string {
+  if (n < 1000) return String(n);
+  return n < 10000 ? `${(Math.floor(n / 100) / 10).toString()}k` : `${Math.floor(n / 1000)}k`;
+}
+
 /** Gulp size the reminder server should count in, or 0 to keep it in ml. */
 function gulpMlFor(s: Settings): number {
   return s.unit === 'gulps' ? s.gulpMl : 0;
 }
 
-function CupIcon({ size }: { size: number }) {
-  const h = [22, 28, 34][Math.min(2, size)];
-  const w = [18, 20, 16][Math.min(2, size)];
-  const y = 36 - h;
+/** Droplets that grow with the amount: a small drop, a big drop, then a splash of three. */
+function DropIcon({ size }: { size: number }) {
+  const drop = (x: number, y: number, r: number, k: number) => (
+    <g key={k}>
+      <path
+        d={`M${x} ${y - r * 1.7} C ${x + r * 0.9} ${y - r * 0.6} ${x + r} ${y - r * 0.2} ${x + r} ${y + r * 0.2} A ${r} ${r} 0 1 1 ${x - r} ${y + r * 0.2} C ${x - r} ${y - r * 0.2} ${x - r * 0.9} ${y - r * 0.6} ${x} ${y - r * 1.7} Z`}
+        fill="#3fb6ff"
+        stroke="#1b1653"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+      <ellipse cx={x - r * 0.38} cy={y - r * 0.05} rx={r * 0.22} ry={r * 0.36} fill="#fff" opacity="0.85" />
+    </g>
+  );
+  const drops =
+    size <= 0 ? [drop(16, 26, 7, 0)]
+    : size === 1 ? [drop(16, 24, 10, 0)]
+    : [drop(9, 28, 6.5, 0), drop(23, 28, 6.5, 1), drop(16, 17, 8, 2)];
   return (
-    <svg viewBox="0 0 30 38" width="30" height="38" aria-hidden="true">
-      {size === 2 && <rect x={15 - 4} y={y - 4} width="8" height="5" rx="1.5" fill="#9fd8ff" />}
-      <path d={`M${15 - w / 2} ${y} L${15 + w / 2} ${y} L${15 + w / 2 - 2} 36 L${15 - w / 2 + 2} 36 Z`} fill="rgba(255,255,255,.18)" stroke="#bfe8ff" strokeWidth="1.5" />
-      <path d={`M${15 - w / 2 + 1} ${y + h * 0.4} L${15 + w / 2 - 1} ${y + h * 0.4} L${15 + w / 2 - 2.2} 35 L${15 - w / 2 + 2.2} 35 Z`} fill="#4cc3ff" />
+    <svg className="drop-ico" viewBox="0 0 32 40" width="34" height="42" aria-hidden="true">
+      {drops}
     </svg>
   );
 }

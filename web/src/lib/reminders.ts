@@ -4,6 +4,7 @@
 
 import type { Settings } from './store';
 import { uid } from './store';
+import { petInfo, petName } from './pets';
 
 const API = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
 
@@ -44,7 +45,8 @@ function tz(): string {
 }
 
 function reminderSettings(s: Settings) {
-  return { tz: tz(), start: s.start, end: s.end, interval: s.interval };
+  // pet_name is the name to show (the user's own, or the creature's default).
+  return { tz: tz(), start: s.start, end: s.end, interval: s.interval, pet: s.pet, pet_name: petName(s) };
 }
 
 function b64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
@@ -147,8 +149,8 @@ async function scheduleNative(s: Settings): Promise<EnableResult> {
   for (let t = startMin + s.interval; t < endMin && id < 1060; t += s.interval) {
     n.sendNotification({
       id: id++,
-      title: 'Mizu is thirsty 💧',
-      body: 'Time for a sip! Your sea-dragon is waiting.',
+      title: `${petName(s)} is thirsty 💧`,
+      body: `Time for a sip! Your ${petInfo(s.pet).kind} is waiting.`,
       schedule: n.Schedule.interval({ hour: Math.floor(t / 60), minute: t % 60 }, true),
     });
   }
@@ -187,10 +189,10 @@ export function syncProgress(p: Progress) {
   return post('/api/progress', { id: clientId(), progress: p });
 }
 
-export async function sendTest(): Promise<boolean> {
+export async function sendTest(s: Settings): Promise<boolean> {
   if (isTauri) {
     const n = await import('@tauri-apps/plugin-notification');
-    n.sendNotification({ title: 'Mizu says hi 👋', body: 'Notifications are working!' });
+    n.sendNotification({ title: `${petName(s)} says hi 👋`, body: 'Notifications are working!' });
     return true;
   }
   return post('/api/test', { id: clientId() });

@@ -60,6 +60,39 @@ struct ReminderSettings {
     start: String,
     end: String,
     interval: u32,
+    /// Which creature the user raises ("mizu", "axo", "puff", "whale"). Older clients omit it.
+    #[serde(default)]
+    pet: String,
+    /// The pet's display name. Empty means the creature's default name.
+    #[serde(default)]
+    pet_name: String,
+}
+
+const PET_NAME_MAX: usize = 14;
+
+/// Known creatures: (id, default name, kind, emoji). Unknown ids fall back to the first.
+const PETS: &[(&str, &str, &str, &str)] = &[
+    ("mizu", "Mizu", "sea-dragon", "🐉"),
+    ("axo", "Momo", "axolotl", "🩷"),
+    ("puff", "Fugu", "pufferfish", "🐡"),
+    ("whale", "Kumo", "baby whale", "🐳"),
+];
+
+fn pet_info(id: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    *PETS.iter().find(|p| p.0 == id).unwrap_or(&PETS[0])
+}
+
+/// Trim, drop control characters, collapse whitespace and cap the length (in characters).
+fn clean_pet_name(raw: &str) -> String {
+    let no_ctrl: String = raw.chars().filter(|c| !c.is_control()).collect();
+    no_ctrl.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(PET_NAME_MAX).collect()
+}
+
+/// The pet's name and emoji for notification text.
+fn pet_voice(s: &ReminderSettings) -> (String, &'static str) {
+    let (_, default_name, _, emoji) = pet_info(&s.pet);
+    let name = clean_pet_name(&s.pet_name);
+    (if name.is_empty() { default_name.to_string() } else { name }, emoji)
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -220,21 +253,28 @@ fn parse_hm(s: &str) -> Option<u32> {
     (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
+/// `{name}` / `{emoji}` are the user's pet; `{left}` / `{pct}` their progress.
 const MESSAGES: &[(&str, &str)] = &[
-    ("Mizu is thirsty 💧", "A few sips would make my fins happy. {left} to go!"),
+    ("{name} is thirsty 💧", "A few sips would make my fins happy. {left} to go!"),
     ("Splash break! 🌊", "Grab a glass — we still need {left} today."),
-    ("Psst… it's me, Mizu 🐉", "My water orb is looking low. Top me up?"),
+    ("Psst… it's me, {name} {emoji}", "My water orb is looking low. Top me up?"),
     ("Hydration check ✨", "You're at {pct}% of your goal. Let's float higher!"),
     ("Glug glug time 🥤", "{left} left until I start glowing."),
 ];
 
-fn reminder_text(c: &Client, today: &str, seed: i64) -> (&'static str, String) {
+fn reminder_text(c: &Client, today: &str, seed: i64) -> (String, String) {
     let total = if c.progress.date == today { c.progress.total } else { 0 };
     let goal = c.progress.goal.max(1);
     let left = goal.saturating_sub(total);
     let pct = (total as f64 / goal as f64 * 100.0).round() as u32;
     let (title, body) = MESSAGES[(seed.unsigned_abs() as usize) % MESSAGES.len()];
-    (title, body.replace("{left}", &fmt_left(left, c.progress.gulp_ml)).replace("{pct}", &pct.to_string()))
+    let (name, emoji) = pet_voice(&c.settings);
+    // Fill the pet first, so a name that happens to contain "{left}" is never expanded.
+    let fill = |t: &str| {
+        let t = t.replace("{left}", &fmt_left(left, c.progress.gulp_ml)).replace("{pct}", &pct.to_string());
+        t.replace("{emoji}", emoji).replace("{name}", &name)
+    };
+    (fill(title), fill(body))
 }
 
 /// "450 ml", or "15 sips" when the user measures in sips (rounded up so it never says 0 too early).
@@ -287,7 +327,7 @@ async fn scheduler(state: Shared, tick: u64) {
         let mut gone = Vec::new();
         for (id, c, today) in batch {
             let (title, body) = reminder_text(&c, &today, now.timestamp() / 60 + id.len() as i64);
-            match send_push(&state, &c.subscription, title, body).await {
+            match send_push(&state, &c.subscription, &title, body).await {
                 SendOutcome::Sent => sent.push(id),
                 SendOutcome::Gone => gone.push(id),
                 SendOutcome::Failed => sent.push(id), // back off anyway; retry next interval
@@ -341,7 +381,19 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn valid_settings(s: &ReminderSettings) -> bool {
-    parse_hm(&s.start).is_some() && parse_hm(&s.end).is_some() && s.tz.len() < 64 && s.tz.parse::<chrono_tz::Tz>().is_ok()
+    parse_hm(&s.start).is_some()
+        && parse_hm(&s.end).is_some()
+        && s.tz.len() < 64
+        && s.tz.parse::<chrono_tz::Tz>().is_ok()
+        && s.pet.len() <= 16
+        && s.pet_name.len() <= 256
+}
+
+/// Store only what notifications need: a known pet id and a cleaned name.
+fn normalize_settings(mut s: ReminderSettings) -> ReminderSettings {
+    s.pet = pet_info(&s.pet).0.to_string();
+    s.pet_name = clean_pet_name(&s.pet_name);
+    s
 }
 
 async fn vapid_key(State(s): State<Shared>) -> impl IntoResponse {
@@ -365,7 +417,7 @@ async fn subscribe(State(s): State<Shared>, Json(r): Json<SubscribeReq>) -> Stat
         r.id,
         Client {
             subscription: r.subscription,
-            settings: r.settings,
+            settings: normalize_settings(r.settings),
             progress: r.progress,
             // Don't ping immediately after subscribing; first reminder comes one interval later.
             last_sent: Utc::now().timestamp(),
@@ -402,7 +454,7 @@ async fn settings(State(s): State<Shared>, Json(r): Json<SettingsReq>) -> Status
     let mut db = s.db.lock().await;
     match db.clients.get_mut(&r.id) {
         Some(c) => {
-            c.settings = r.settings;
+            c.settings = normalize_settings(r.settings);
             if let Some(p) = r.progress {
                 c.progress = p;
             }
@@ -414,14 +466,15 @@ async fn settings(State(s): State<Shared>, Json(r): Json<SettingsReq>) -> Status
 }
 
 async fn test_push(State(s): State<Shared>, Json(r): Json<IdReq>) -> StatusCode {
-    let sub = {
+    let (sub, name) = {
         let db = s.db.lock().await;
         match db.clients.get(&r.id) {
-            Some(c) => c.subscription.clone(),
+            Some(c) => (c.subscription.clone(), pet_voice(&c.settings).0),
             None => return StatusCode::NOT_FOUND,
         }
     };
-    match send_push(&s, &sub, "Mizu says hi 👋", "Notifications are working! I'll nudge you when it's sip time.".into()).await {
+    let title = format!("{name} says hi 👋");
+    match send_push(&s, &sub, &title, "Notifications are working! I'll nudge you when it's sip time.".into()).await {
         SendOutcome::Sent => StatusCode::NO_CONTENT,
         SendOutcome::Gone => {
             s.db.lock().await.clients.remove(&r.id);
@@ -513,4 +566,58 @@ async fn cache_headers(req: axum::extract::Request, next: axum::middleware::Next
 async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
     info!("shutting down");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client(pet: &str, pet_name: &str) -> Client {
+        Client {
+            subscription: PushSub { endpoint: String::new(), keys: Keys { p256dh: String::new(), auth: String::new() } },
+            settings: ReminderSettings {
+                tz: "UTC".into(),
+                start: "08:00".into(),
+                end: "22:00".into(),
+                interval: 60,
+                pet: pet.into(),
+                pet_name: pet_name.into(),
+            },
+            progress: Progress { date: "2026-12-10".into(), total: 500, goal: 2000, gulp_ml: 0 },
+            last_sent: 0,
+        }
+    }
+
+    #[test]
+    fn old_clients_without_pet_still_parse_and_use_mizu() {
+        let s: ReminderSettings = serde_json::from_str(r#"{"tz":"UTC","start":"08:00","end":"22:00","interval":60}"#).unwrap();
+        assert_eq!(pet_voice(&s), ("Mizu".to_string(), "🐉"));
+    }
+
+    #[test]
+    fn uses_custom_name_or_creature_default() {
+        assert_eq!(pet_voice(&client("puff", "  Bubbles  ").settings).0, "Bubbles");
+        assert_eq!(pet_voice(&client("whale", "").settings), ("Kumo".to_string(), "🐳"));
+        assert_eq!(pet_voice(&client("kraken", "").settings).0, "Mizu");
+    }
+
+    #[test]
+    fn no_message_hardcodes_mizu_and_tokens_in_the_name_stay_literal() {
+        let c = client("axo", "{left}");
+        for seed in 0..MESSAGES.len() as i64 {
+            let (title, body) = reminder_text(&c, "2026-12-10", seed);
+            assert!(!title.contains("Mizu") && !body.contains("Mizu"), "{title} / {body}");
+            assert!(!title.contains("{name}") && !title.contains("{emoji}"));
+        }
+        let (title, _) = reminder_text(&c, "2026-12-10", 0);
+        assert_eq!(title, "{left} is thirsty 💧");
+    }
+
+    #[test]
+    fn names_are_cleaned_and_capped() {
+        assert_eq!(clean_pet_name("a\u{7}b\n  c"), "ab c");
+        assert_eq!(clean_pet_name("Supercalifragilistic").chars().count(), PET_NAME_MAX);
+        let n = normalize_settings(client("nope", " x ").settings);
+        assert_eq!((n.pet.as_str(), n.pet_name.as_str()), ("mizu", "x"));
+    }
 }
