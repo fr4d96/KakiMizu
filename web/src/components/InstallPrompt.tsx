@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { isIOS, isStandalone, isTauri } from '../lib/reminders';
+import { isStandalone } from '../lib/reminders';
+import { installMode, installNow, onInstallChange, snoozeInstall, snoozed, forcedMode, type InstallMode } from '../lib/install';
 
 /**
  * "Add KakiMizu to your Home Screen?" sheet, shown to visitors who opened the site in a browser.
@@ -12,94 +13,52 @@ import { isIOS, isStandalone, isTauri } from '../lib/reminders';
  * Never shown inside the installed app, in the desktop (Tauri) app, or for a while after "Not now".
  */
 
-type BIPEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> };
-type Mode = 'native' | 'ios' | 'mac-safari';
-
-const SNOOZE_KEY = 'mizu.installSnoozedUntil';
-const SNOOZE_DAYS = 3;
 const SHOW_AFTER_MS = 1200;
 
-// The browser fires this once, possibly before React mounts, so catch it at import time.
-let deferred: BIPEvent | null = null;
-const listeners = new Set<() => void>();
-if (typeof window !== 'undefined') {
-  window.addEventListener('beforeinstallprompt', (e) => {
-    e.preventDefault(); // keep the event so our "Yes" can open the real dialog
-    deferred = e as BIPEvent;
-    listeners.forEach((f) => f());
-  });
-  window.addEventListener('appinstalled', () => {
-    deferred = null;
-    listeners.forEach((f) => f());
-  });
+function detectMode(): InstallMode | null {
+  if (forcedMode()) return forcedMode();
+  if (snoozed()) return null;
+  return installMode();
 }
 
-function isMacSafari(): boolean {
-  const ua = navigator.userAgent;
-  return ua.includes('Macintosh') && !('ontouchend' in document) && /Version\/\d+.*Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua);
-}
-
-function snoozed(): boolean {
-  return Number(localStorage.getItem(SNOOZE_KEY) || 0) > Date.now();
-}
-
-/** Dev only: ?a2hs=ios | mac-safari | native forces a mode, ignoring snooze/standalone. */
-function forcedMode(): Mode | null {
-  if (!import.meta.env.DEV) return null;
-  const m = new URLSearchParams(location.search).get('a2hs');
-  return m === 'ios' || m === 'mac-safari' || m === 'native' ? m : null;
-}
-
-function detectMode(): Mode | null {
-  const forced = forcedMode();
-  if (forced) return forced;
-  if (isTauri || isStandalone() || snoozed()) return null;
-  if (deferred) return 'native';
-  if (isIOS()) return 'ios';
-  if (isMacSafari()) return 'mac-safari';
-  return null; // e.g. Firefox: no way to install, so don't ask
-}
-
-export function InstallPrompt() {
-  const [mode, setMode] = useState<Mode | null>(null);
+/** `hold`: another overlay (the walkthrough) is open; stay quiet until it closes. */
+export function InstallPrompt({ hold = false }: { hold?: boolean }) {
+  const [mode, setMode] = useState<InstallMode | null>(null);
   const [open, setOpen] = useState(false);
   const [steps, setSteps] = useState(false); // after "Yes" where the browser can't install by itself
   const answered = useRef(false);
 
   useEffect(() => {
+    if (hold) return;
     const t = setTimeout(() => {
       const m = detectMode();
       setMode(m);
       if (m) setOpen(true);
     }, SHOW_AFTER_MS);
     // Chrome may fire beforeinstallprompt seconds after load: open then too (unless already answered).
-    const onChange = () => {
+    const off = onInstallChange(() => {
       if (isStandalone()) return setOpen(false);
       const m = detectMode();
       setMode(m);
       if (!m) setOpen(false);
       else if (m === 'native' && !answered.current) setOpen(true);
-    };
-    listeners.add(onChange);
+    });
     return () => {
       clearTimeout(t);
-      listeners.delete(onChange);
+      off();
     };
-  }, []);
+  }, [hold]);
 
   const notNow = () => {
     answered.current = true;
-    localStorage.setItem(SNOOZE_KEY, String(Date.now() + SNOOZE_DAYS * 86_400_000));
+    snoozeInstall();
     setOpen(false);
   };
 
   const yes = async () => {
     answered.current = true;
-    if (mode === 'native' && deferred) {
-      const ev = deferred;
-      deferred = null; // each event can be used once
-      await ev.prompt();
-      const { outcome } = await ev.userChoice;
+    if (mode === 'native') {
+      const outcome = await installNow();
       if (outcome === 'accepted') setOpen(false);
       else notNow();
       return;
@@ -131,34 +90,10 @@ export function InstallPrompt() {
               Not now
             </button>
           </>
-        ) : mode === 'ios' ? (
-          <>
-            <ol className="install-steps">
-              <li>
-                Tap <b>Share</b> <ShareIcon /> in Safari’s toolbar. In newer Safari it’s inside the <b>•••</b> menu.
-              </li>
-              <li>
-                Scroll down and tap <b>Add to Home Screen</b> <PlusIcon />.
-              </li>
-              <li>
-                Keep <b>Open as Web App</b> on, then tap <b>Add</b>.
-              </li>
-            </ol>
-            <p className="hint">Then open KakiMizu from its new Home Screen icon.</p>
-            <button className="primary" onClick={() => setOpen(false)}>
-              Got it
-            </button>
-          </>
         ) : (
           <>
-            <ol className="install-steps">
-              <li>
-                In the menu bar, choose <b>File</b> → <b>Add to Dock…</b>
-              </li>
-              <li>
-                Click <b>Add</b>.
-              </li>
-            </ol>
+            {mode === 'ios' ? <IosSteps /> : <MacSteps />}
+            {mode === 'ios' && <p className="hint">Then open KakiMizu from its new Home Screen icon.</p>}
             <button className="primary" onClick={() => setOpen(false)}>
               Got it
             </button>
@@ -166,6 +101,35 @@ export function InstallPrompt() {
         )}
       </div>
     </div>
+  );
+}
+
+export function IosSteps() {
+  return (
+    <ol className="install-steps">
+      <li>
+        Tap <b>Share</b> <ShareIcon /> in Safari’s toolbar. In newer Safari it’s inside the <b>•••</b> menu.
+      </li>
+      <li>
+        Scroll down and tap <b>Add to Home Screen</b> <PlusIcon />.
+      </li>
+      <li>
+        Keep <b>Open as Web App</b> on, then tap <b>Add</b>.
+      </li>
+    </ol>
+  );
+}
+
+export function MacSteps() {
+  return (
+    <ol className="install-steps">
+      <li>
+        In the menu bar, choose <b>File</b> → <b>Add to Dock…</b>
+      </li>
+      <li>
+        Click <b>Add</b>.
+      </li>
+    </ol>
   );
 }
 

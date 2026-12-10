@@ -10,9 +10,10 @@ type Props = {
   onChange: (patch: Partial<Settings>) => void;
   onToggleRemind: (on: boolean) => Promise<string | null>;
   onReset: () => void;
+  onReplayWalkthrough?: () => void;
 };
 
-export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemind, onReset }: Props) {
+export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemind, onReset, onReplayWalkthrough }: Props) {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const needsInstall = !isTauri && isIOS() && !isStandalone();
@@ -204,6 +205,12 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
           }}
         />
         {backupMsg && <p className="hint">{backupMsg}</p>}
+
+        {onReplayWalkthrough && (
+          <button className="ghost" onClick={onReplayWalkthrough}>
+            Replay walkthrough
+          </button>
+        )}
 
         <button
           className="danger"

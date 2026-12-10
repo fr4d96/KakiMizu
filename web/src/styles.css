@@ -292,3 +292,26 @@ h1 { margin: 2px 0 0; font-size: 1.9rem; font-weight: 800; letter-spacing: -0.02
 .backup-note { margin: 0 0 4px; font-size: 0.85rem; opacity: 0.7; line-height: 1.4; }
 .backup-btns { display: flex; gap: 10px; }
 .backup-btns .ghost { flex: 1; }
+
+/* first-run walkthrough */
+.walk-wrap { position: fixed; inset: 0; z-index: 90; display: flex; align-items: flex-end; justify-content: center; }
+.walk-backdrop { position: absolute; inset: 0; background: rgba(0, 10, 20, 0.65); animation: walk-fade 0.3s both; }
+.walk-card {
+  position: relative; width: 100%; max-width: 480px; padding: 18px 20px calc(20px + env(safe-area-inset-bottom));
+  border-radius: 28px 28px 0 0; background: #0f3553; border-top: 1px solid var(--card-b);
+  animation: walk-up 0.45s var(--spring) both;
+}
+.walk-skip { position: absolute; top: 14px; right: 16px; padding: 6px 10px; border-radius: 10px; color: var(--muted); font-weight: 700; }
+.walk-step { padding: 18px 0 6px; text-align: center; animation: walk-fade 0.3s both; min-height: 210px; }
+.walk-icon { font-size: 3rem; line-height: 1; margin-bottom: 10px; }
+.walk-step h2 { margin: 0 0 8px; outline: none; }
+.walk-dots { display: flex; justify-content: center; gap: 8px; margin: 14px 0 4px; }
+.walk-dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(255, 255, 255, 0.25); transition: width 0.3s var(--spring), background 0.2s; }
+.walk-dot.on { width: 22px; border-radius: 9px; background: var(--aqua); }
+.walk-nav { display: flex; gap: 10px; }
+.walk-nav .ghost { flex: 1; }
+.walk-nav .primary { flex: 2; }
+@keyframes walk-up { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes walk-fade { from { opacity: 0; } to { opacity: 1; } }
+@media (min-width: 560px) { .walk-wrap { align-items: center; } .walk-card { border-radius: 28px; } }
+@media (prefers-reduced-motion: reduce) { .walk-card, .walk-backdrop, .walk-step { animation: none; } }

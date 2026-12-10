@@ -4,6 +4,7 @@ import { WeekChart } from './components/WeekChart';
 import { SettingsSheet } from './components/SettingsSheet';
 import { Confetti } from './components/Confetti';
 import { InstallPrompt } from './components/InstallPrompt';
+import { Walkthrough, shouldAutoShowWalkthrough } from './components/Walkthrough';
 import { dayKey, fmtAmount, inUnit, lineFor, moodFor, streak, totalFor, unitLabel, useStore, type Settings } from './lib/store';
 import { disableReminders, enableReminders, syncProgress, syncSettings } from './lib/reminders';
 
@@ -43,6 +44,7 @@ export default function App() {
   const [splash, setSplash] = useState(0);
   const [party, setParty] = useState(0);
   const [sheet, setSheet] = useState(false);
+  const [walk, setWalk] = useState(shouldAutoShowWalkthrough);
   const [custom, setCustom] = useState(false);
   const [customMl, setCustomMl] = useState(300);
   const [customGulps, setCustomGulps] = useState(5);
@@ -270,7 +272,8 @@ export default function App() {
 
       <Confetti fire={party} />
 
-      <InstallPrompt />
+      <InstallPrompt hold={walk} />
+      <Walkthrough open={walk} onClose={() => setWalk(false)} />
 
       <SettingsSheet
         open={sheet}
@@ -278,6 +281,10 @@ export default function App() {
         onClose={() => setSheet(false)}
         onChange={changeSettings}
         onToggleRemind={toggleRemind}
+        onReplayWalkthrough={() => {
+          setSheet(false);
+          setWalk(true);
+        }}
         onReset={() => {
           disableReminders();
           dispatch({ type: 'reset' });
