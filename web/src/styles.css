@@ -55,7 +55,7 @@ input, select { font: inherit; color: inherit; }
 .glint {
   position: absolute; border-radius: 50%;
   background: radial-gradient(circle, rgba(111, 240, 216, 0.18), transparent 70%);
-  animation: drift 18s ease-in-out infinite alternate;
+  animation: drift 18s ease-in-out infinite alternate; will-change: transform;
 }
 .g1 { width: 320px; height: 320px; left: -120px; top: 10%; }
 .g2 { width: 260px; height: 260px; right: -100px; top: 45%; animation-duration: 22s; background: radial-gradient(circle, rgba(76, 195, 255, 0.16), transparent 70%); }
@@ -96,13 +96,20 @@ h1 span { color: var(--sun); }
 /* hero */
 .hero { position: relative; text-align: center; margin-top: 18px; }
 .orb-wrap { width: min(78vw, 320px); margin: 10px auto 0; position: relative; }
-.orb { width: 100%; height: auto; display: block; overflow: visible; filter: drop-shadow(0 20px 40px rgba(0, 0, 0, 0.35)); }
+.orb { width: 100%; height: auto; display: block; overflow: visible; will-change: transform; } /* own layer: its constant repaints stay inside it */
+/* The tank's drop shadow, drawn once on its own layer. (A drop-shadow filter on the animated SVG re-blurred
+   the whole tank on every frame of every wave and bubble, which kept the GPU busy and warmed the phone.) */
+.orb-wrap::before {
+  content: ''; position: absolute; inset: 6%; border-radius: 50%; z-index: -1; pointer-events: none;
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.35); will-change: transform;
+}
 .orb-wrap::after {
   content: ''; position: absolute; inset: 8%; border-radius: 50%; z-index: -1;
-  box-shadow: 0 0 80px 10px rgba(76, 195, 255, 0.25); transition: box-shadow 1s;
+  box-shadow: 0 0 80px 10px rgba(76, 195, 255, 0.25); transition: box-shadow 1s; will-change: transform, opacity;
 }
-.mood-ecstatic .orb-wrap::after { box-shadow: 0 0 110px 30px rgba(111, 240, 216, 0.45); animation: pulse 2s ease-in-out infinite; }
-@keyframes pulse { 50% { box-shadow: 0 0 130px 40px rgba(111, 240, 216, 0.3); } }
+/* Goal glow pulses by fading/scaling a fixed glow (cheap) instead of animating the blur radius (re-blurred every frame). */
+.mood-ecstatic .orb-wrap::after { box-shadow: 0 0 120px 35px rgba(111, 240, 216, 0.4); animation: pulse 2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.7; transform: scale(1.06); } }
 
 .water { transition: transform 1.2s var(--spring); }
 .wave { animation: wave 4s linear infinite; }

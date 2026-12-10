@@ -64,9 +64,8 @@ export function unlockAudio() {
 
 /** Drop the current context and everything tied to its clock; the next getCtx() builds a new one. */
 function resetCtx() {
-  if (timer) clearInterval(timer);
-  timer = null;
   musicRunning = false;
+  musicSrc = null; // it belonged to the old context, which is closed below
   const old = ctx;
   ctx = sfxBus = musicBus = null;
   noiseBuf = null;
@@ -249,7 +248,6 @@ export function playSfx(name: SfxName, delay = 0) {
 
 const BPM = 86;
 const STEP = 60 / BPM / 2; // one eighth note
-const LOOKAHEAD = 0.12;
 
 /** C major pentatonic, two octaves + a bit: index → MIDI. */
 const PENT = [60, 62, 64, 67, 69, 72, 74, 76, 79, 81];
@@ -289,10 +287,11 @@ const SONG = [PHRASE_A, PHRASE_A2, PHRASE_B, PHRASE_A3]; // 16 bars
 const BAR_STEPS = 8;
 const SONG_STEPS = SONG.length * 4 * BAR_STEPS;
 
-let timer: ReturnType<typeof setInterval> | null = null;
-let nextTime = 0;
-let step = 0;
 let musicRunning = false;
+let musicSrc: AudioBufferSourceNode | null = null;
+let songPos = 0; // seconds into the loop where the music paused, so it carries on from there
+let songStartedAt = 0; // ctx time that corresponds to the loop's start for the playing source
+let songRender: Promise<AudioBuffer | null> | null = null;
 
 function scheduleStep(s: number, t: number) {
   const bar = Math.floor(s / BAR_STEPS);
@@ -329,22 +328,49 @@ function scheduleStep(s: number, t: number) {
   }
 }
 
-function tick() {
-  const c = ctx;
-  if (!c || !musicRunning) return;
-  if (c.state !== 'running') {
-    nextTime = Math.max(nextTime, c.currentTime + 0.05);
-    return;
-  }
+/**
+ * Render the whole 16-bar song once into a buffer (a few hundred ms, off the main thread), then loop it.
+ * Live scheduling woke a timer every 25ms and built dozens of oscillators a second for as long as music
+ * played, which kept the phone's CPU busy and warm. The little random touches get frozen into one take.
+ */
+function renderSong(rate: number): Promise<AudioBuffer | null> {
+  if (songRender) return songRender;
+  const OAC: typeof OfflineAudioContext | undefined =
+    window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext;
+  if (!OAC) return Promise.resolve(null);
+  const songLen = SONG_STEPS * STEP;
+  const tail = 2.5; // pads and plucks ring past the last step; folded back onto the start so the loop is seamless
+  const loopFrames = Math.round(songLen * rate);
+  const off = new OAC(2, loopFrames + Math.ceil(tail * rate), rate);
+  const bus = off.createGain();
+  bus.connect(off.destination);
+  // tone()/scheduleStep() draw on the shared ctx and music bus: point them at the offline graph while we schedule.
+  const [liveCtx, liveBus] = [ctx, musicBus];
+  ctx = off as unknown as AudioContext;
+  musicBus = bus;
   try {
-    while (nextTime < c.currentTime + LOOKAHEAD) {
-      scheduleStep(step, nextTime);
-      nextTime += STEP;
-      step = (step + 1) % SONG_STEPS;
-    }
-  } catch {
-    /* ignore */
+    for (let s = 0; s < SONG_STEPS; s++) scheduleStep(s, s * STEP);
+  } catch (e) {
+    console.warn('[mizu] could not render the song', e);
+    return Promise.resolve(null);
+  } finally {
+    ctx = liveCtx;
+    musicBus = liveBus;
   }
+  songRender = off
+    .startRendering()
+    .then((full) => {
+      const loop = off.createBuffer(2, loopFrames, rate);
+      for (let ch = 0; ch < 2; ch++) {
+        const src = full.getChannelData(ch);
+        const out = loop.getChannelData(ch);
+        out.set(src.subarray(0, loopFrames));
+        for (let i = loopFrames; i < src.length; i++) out[i - loopFrames] += src[i];
+      }
+      return loop;
+    })
+    .catch(() => null);
+  return songRender;
 }
 
 function fadeMusic(to: number, secs: number) {
@@ -361,20 +387,34 @@ function beginMusic() {
   if (!c || musicRunning) return;
   if (c.state !== 'running') void c.resume().catch(() => {});
   musicRunning = true;
-  nextTime = c.currentTime + 0.08;
-  timer = setInterval(tick, 25);
-  tick();
   fadeMusic(MUSIC_LEVEL, 1.2);
+  void renderSong(c.sampleRate).then((buf) => {
+    if (!buf || !musicRunning || ctx !== c || musicSrc) return;
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    src.connect(musicBus!);
+    const offset = songPos % buf.duration;
+    src.start(0, offset);
+    songStartedAt = c.currentTime - offset;
+    musicSrc = src;
+  });
 }
 
 function endMusic(fade = 0.5) {
   if (!musicRunning) return;
   musicRunning = false;
   fadeMusic(0, fade);
-  const t = timer;
-  timer = null;
-  // Keep scheduling nothing; let the already-scheduled notes fade out under the gain ramp.
-  if (t) clearInterval(t);
+  const src = musicSrc;
+  musicSrc = null;
+  if (src && ctx) {
+    songPos = ctx.currentTime - songStartedAt;
+    try {
+      src.stop(ctx.currentTime + fade + 0.05);
+    } catch {
+      /* already stopped */
+    }
+  }
 }
 
 /** Should music be playing right now? */
