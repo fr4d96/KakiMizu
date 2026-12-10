@@ -6,14 +6,26 @@ import { isIOS, isStandalone, isTauri } from './reminders';
  * - 'native': Chrome / Edge / Samsung fired `beforeinstallprompt`; installNow() opens the browser's
  *   own one-tap install dialog. No browser lets a page install itself without that confirmation.
  * - 'ios': iPhone / iPad have no install API in any browser; the user must use Share → Add to Home Screen.
+ * - 'android': Android browser that gave us no install event (Firefox, or Chrome before it decides to);
+ *   the user adds it from the browser's ⋮ menu.
  * - 'mac-safari': File → Add to Dock.
- * - null: can't install here (e.g. Firefox), or already installed / Tauri.
+ * - null: can't install here (e.g. desktop Firefox), or already installed / Tauri.
+ *
+ * Until the app is installed we ask on every visit: "Not now" only lasts until the page is reloaded
+ * or the user comes back to it after RE_ASK_AFTER_MS away.
  */
 export type BIPEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> };
-export type InstallMode = 'native' | 'ios' | 'mac-safari';
+export type InstallMode = 'native' | 'ios' | 'android' | 'mac-safari';
 
-export const SNOOZE_KEY = 'mizu.installSnoozedUntil';
-export const SNOOZE_DAYS = 3;
+const INSTALLED_KEY = 'mizu.installed';
+/** Leaving the app for this long and coming back counts as a new visit. */
+export const RE_ASK_AFTER_MS = 5 * 60_000;
+
+try {
+  localStorage.removeItem('mizu.installSnoozedUntil'); // old 3-day snooze, no longer used
+} catch {
+  /* storage unavailable */
+}
 
 // The browser fires this once, possibly before React mounts, so catch it at import time.
 let deferred: BIPEvent | null = null;
@@ -26,6 +38,7 @@ if (typeof window !== 'undefined') {
   });
   window.addEventListener('appinstalled', () => {
     deferred = null;
+    markInstalled();
     listeners.forEach((f) => f());
   });
 }
@@ -41,34 +54,67 @@ function isMacSafari(): boolean {
   return ua.includes('Macintosh') && !('ontouchend' in document) && /Version\/\d+.*Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua);
 }
 
-/** Dev only: ?a2hs=ios | mac-safari | native forces a mode, ignoring snooze/standalone. */
+function isAndroid(): boolean {
+  return /Android/i.test(navigator.userAgent);
+}
+
+function markInstalled() {
+  try {
+    localStorage.setItem(INSTALLED_KEY, '1');
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** Installed from this browser (Chrome tells us via `appinstalled`); iOS gives no such signal. */
+function installedHere(): boolean {
+  try {
+    return localStorage.getItem(INSTALLED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Dev only: ?a2hs=ios | android | mac-safari | native forces a mode, ignoring dismiss/standalone. */
 export function forcedMode(): InstallMode | null {
   if (!import.meta.env.DEV) return null;
   const m = new URLSearchParams(location.search).get('a2hs');
-  return m === 'ios' || m === 'mac-safari' || m === 'native' ? m : null;
+  return m === 'ios' || m === 'android' || m === 'mac-safari' || m === 'native' ? m : null;
 }
 
-/** How this browser can install the app right now, ignoring the "Not now" snooze. */
+/** How this browser can install the app right now, ignoring "Not now". */
 export function installMode(): InstallMode | null {
   const forced = forcedMode();
   if (forced) return forced;
-  if (isTauri || isStandalone()) return null;
+  if (isTauri) return null;
+  if (isStandalone()) {
+    markInstalled(); // opened from the Home Screen: remember it for this browser too
+    return null;
+  }
   if (deferred) return 'native';
+  if (installedHere()) return null;
   if (isIOS()) return 'ios';
+  if (isAndroid()) return 'android';
   if (isMacSafari()) return 'mac-safari';
   return null;
 }
 
-export function snoozed(): boolean {
-  return Number(localStorage.getItem(SNOOZE_KEY) || 0) > Date.now();
+// "Not now" lives in memory only, so it never outlasts this visit.
+let dismissedAt = 0;
+
+export function dismissInstall() {
+  dismissedAt = Date.now();
 }
 
-export function snoozeInstall() {
-  try {
-    localStorage.setItem(SNOOZE_KEY, String(Date.now() + SNOOZE_DAYS * 86_400_000));
-  } catch {
-    /* storage unavailable */
-  }
+export function dismissedThisVisit(): boolean {
+  return dismissedAt > 0;
+}
+
+/** Call when the app comes back to the foreground after being away; true if that's a new visit. */
+export function newVisitAfter(awayMs: number): boolean {
+  if (awayMs < RE_ASK_AFTER_MS) return false;
+  dismissedAt = 0;
+  return true;
 }
 
 /** Open the browser's install dialog ('native' mode only; must run from a tap). */

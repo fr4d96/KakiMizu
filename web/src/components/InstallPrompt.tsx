@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { isStandalone } from '../lib/reminders';
-import { installMode, installNow, onInstallChange, snoozeInstall, snoozed, forcedMode, type InstallMode } from '../lib/install';
+import { dismissInstall, dismissedThisVisit, installMode, installNow, newVisitAfter, onInstallChange, forcedMode, type InstallMode } from '../lib/install';
 
 /**
  * "Add KakiMizu to your Home Screen?" sheet, shown to visitors who opened the site in a browser.
@@ -9,15 +9,17 @@ import { installMode, installNow, onInstallChange, snoozeInstall, snoozed, force
  *   dialog (`beforeinstallprompt`), which adds the web app in one more tap.
  * - iPhone / iPad: browsers there let no page install itself, so "Yes" shows the two taps to do
  *   (Share → Add to Home Screen).
+ * - Other Android browsers (e.g. Firefox): "Yes" shows ⋮ → Add to Home screen.
  * - Safari on a Mac: "Yes" shows File → Add to Dock.
- * Never shown inside the installed app, in the desktop (Tauri) app, or for a while after "Not now".
+ * Asked on every visit until the app is installed. "Not now" only lasts for this visit (see lib/install).
+ * Never shown inside the installed app or in the desktop (Tauri) app.
  */
 
 const SHOW_AFTER_MS = 1200;
 
 function detectMode(): InstallMode | null {
   if (forcedMode()) return forcedMode();
-  if (snoozed()) return null;
+  if (dismissedThisVisit()) return null;
   return installMode();
 }
 
@@ -43,15 +45,28 @@ export function InstallPrompt({ hold = false }: { hold?: boolean }) {
       if (!m) setOpen(false);
       else if (m === 'native' && !answered.current) setOpen(true);
     });
+    // Coming back to the app after a while is a new visit: ask again (phones rarely reload the page).
+    let hiddenAt = 0;
+    const onVisible = () => {
+      if (document.visibilityState === 'hidden') return void (hiddenAt = Date.now());
+      if (!hiddenAt || !newVisitAfter(Date.now() - hiddenAt)) return;
+      answered.current = false;
+      setSteps(false);
+      const m = detectMode();
+      setMode(m);
+      if (m) setOpen(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       clearTimeout(t);
       off();
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [hold]);
 
   const notNow = () => {
     answered.current = true;
-    snoozeInstall();
+    dismissInstall();
     setOpen(false);
   };
 
@@ -92,8 +107,8 @@ export function InstallPrompt({ hold = false }: { hold?: boolean }) {
           </>
         ) : (
           <>
-            {mode === 'ios' ? <IosSteps /> : <MacSteps />}
-            {mode === 'ios' && <p className="hint">Then open KakiMizu from its new Home Screen icon.</p>}
+            {mode === 'ios' ? <IosSteps /> : mode === 'android' ? <AndroidSteps /> : <MacSteps />}
+            {mode !== 'mac-safari' && <p className="hint">Then open KakiMizu from its new Home Screen icon.</p>}
             <button className="primary" onClick={() => setOpen(false)}>
               Got it
             </button>
@@ -115,6 +130,22 @@ export function IosSteps() {
       </li>
       <li>
         Keep <b>Open as Web App</b> on, then tap <b>Add</b>.
+      </li>
+    </ol>
+  );
+}
+
+export function AndroidSteps() {
+  return (
+    <ol className="install-steps">
+      <li>
+        Tap your browser’s menu <b>⋮</b> (top or bottom right).
+      </li>
+      <li>
+        Tap <b>Add to Home screen</b> or <b>Install</b> <PlusIcon />.
+      </li>
+      <li>
+        Tap <b>Add</b> to confirm.
       </li>
     </ol>
   );

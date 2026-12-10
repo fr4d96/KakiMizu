@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { isStandalone, isTauri } from '../lib/reminders';
-import { installMode, installNow, onInstallChange, snoozeInstall, type InstallMode } from '../lib/install';
-import { IosSteps, MacSteps } from './InstallPrompt';
+import { installMode, installNow, onInstallChange, dismissInstall, type InstallMode } from '../lib/install';
+import { AndroidSteps, IosSteps, MacSteps } from './InstallPrompt';
 
 const SEEN_KEY = 'mizu.walkthroughSeen';
 
@@ -52,6 +52,8 @@ type Step = { icon: string; title: string; body: string; install?: InstallMode }
 function installStep(mode: InstallMode | null): Step[] {
   if (mode === 'native')
     return [{ icon: '📲', title: 'Add to Home Screen', body: 'One tap and KakiMizu opens full screen like an app, works offline, and Mizu can remind you to drink.', install: mode }];
+  if (mode === 'android')
+    return [{ icon: '📲', title: 'Add to Home Screen', body: 'Open full screen like an app, work offline, and get drink reminders. Three quick taps:', install: mode }];
   if (mode === 'ios')
     return [{ icon: '📲', title: 'Add to Home Screen', body: 'Open full screen like an app, work offline, and get drink reminders. iPhone needs three quick taps:', install: mode }];
   if (mode === 'mac-safari')
@@ -73,8 +75,8 @@ export function Walkthrough({ open, onClose }: { open: boolean; onClose: () => v
 
   const finish = () => {
     markSeen();
-    // They've seen the install step already: don't ask again with the separate popup right away.
-    if (STEPS[i]?.install) snoozeInstall();
+    // They've just seen the install step: don't repeat it with the popup this visit (next visit asks again).
+    if (STEPS[i]?.install) dismissInstall();
     onClose();
   };
 
@@ -132,6 +134,7 @@ export function Walkthrough({ open, onClose }: { open: boolean; onClose: () => v
   if (!open) return null;
   const step = STEPS[Math.min(i, STEPS.length - 1)];
   if (step.install === 'ios') body = <IosSteps />;
+  else if (step.install === 'android') body = <AndroidSteps />;
   else if (step.install === 'mac-safari') body = <MacSteps />;
 
   return (
