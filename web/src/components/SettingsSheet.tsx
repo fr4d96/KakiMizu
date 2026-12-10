@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { Settings } from '../lib/store';
+import { GULP_SIZES, inUnit, unitLabel, type Settings, type Unit } from '../lib/store';
 import { applyBackup, exportBackup, readBackup } from '../lib/backup';
 import { isIOS, isStandalone, isTauri, sendTest } from '../lib/reminders';
 
@@ -39,6 +39,17 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
     }
   };
 
+  const gulps = settings.unit === 'gulps';
+  const goalShown = inUnit(settings.goal, settings);
+  const clampGoal = (ml: number) => Math.max(500, Math.min(6000, ml));
+  // In gulps mode step 5 gulps at a time and snap to whole gulps.
+  const stepGoal = (dir: 1 | -1) =>
+    onChange({
+      goal: gulps
+        ? clampGoal((Math.round(settings.goal / settings.gulpMl) + dir * 5) * settings.gulpMl)
+        : clampGoal(settings.goal + dir * 100),
+    });
+
   const toggle = async () => {
     setBusy(true);
     setMsg(await onToggleRemind(!settings.remind));
@@ -58,13 +69,45 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
         <h2>Settings</h2>
 
         <div className="row">
-          <label>Daily goal</label>
-          <div className="stepper">
-            <button onClick={() => onChange({ goal: Math.max(500, settings.goal - 100) })} aria-label="Decrease goal">−</button>
-            <strong>{settings.goal.toLocaleString()} ml</strong>
-            <button onClick={() => onChange({ goal: Math.min(6000, settings.goal + 100) })} aria-label="Increase goal">+</button>
+          <label>Measure in</label>
+          <div className="seg" role="radiogroup" aria-label="Measure in">
+            {(['ml', 'gulps'] as Unit[]).map((u) => (
+              <button key={u} role="radio" aria-checked={settings.unit === u} className={settings.unit === u ? 'on' : ''} onClick={() => onChange({ unit: u })}>
+                {u === 'ml' ? 'ml' : 'Gulps'}
+              </button>
+            ))}
           </div>
         </div>
+
+        {gulps && (
+          <>
+            <div className="row">
+              <label>Gulp size</label>
+              <select value={settings.gulpMl} onChange={(e) => onChange({ gulpMl: Number(e.target.value) })}>
+                {GULP_SIZES.map((g) => (
+                  <option key={g.ml} value={g.ml}>
+                    {g.label} (~{g.ml} ml)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <p className="hint">
+              Not sure how much you drink? Just count your gulps. One gulp of water from a glass is roughly {settings.gulpMl} ml.
+            </p>
+          </>
+        )}
+
+        <div className="row">
+          <label>Daily goal</label>
+          <div className="stepper">
+            <button onClick={() => stepGoal(-1)} aria-label="Decrease goal">−</button>
+            <strong>
+              {goalShown.toLocaleString()} {unitLabel(goalShown, settings)}
+            </strong>
+            <button onClick={() => stepGoal(1)} aria-label="Increase goal">+</button>
+          </div>
+        </div>
+        {gulps && <p className="hint">≈ {settings.goal.toLocaleString()} ml</p>}
 
         <div className="row">
           <label>Reminders</label>
@@ -108,23 +151,39 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
         {msg && <p className="hint">{msg}</p>}
 
         <div className="row">
-          <label>Quick sizes</label>
+          <label>Quick sizes{gulps ? ' (gulps)' : ' (ml)'}</label>
           <div className="cups-edit">
-            {settings.cups.map((c, i) => (
-              <input
-                key={i}
-                type="number"
-                min={50}
-                max={1500}
-                step={50}
-                value={c}
-                onChange={(e) => {
-                  const cups = [...settings.cups];
-                  cups[i] = Math.max(50, Math.min(1500, Number(e.target.value) || 50));
-                  onChange({ cups });
-                }}
-              />
-            ))}
+            {gulps
+              ? settings.gulpCups.map((c, i) => (
+                  <input
+                    key={i}
+                    type="number"
+                    min={1}
+                    max={50}
+                    step={1}
+                    value={c}
+                    onChange={(e) => {
+                      const gulpCups = [...settings.gulpCups];
+                      gulpCups[i] = Math.max(1, Math.min(50, Math.round(Number(e.target.value)) || 1));
+                      onChange({ gulpCups });
+                    }}
+                  />
+                ))
+              : settings.cups.map((c, i) => (
+                  <input
+                    key={i}
+                    type="number"
+                    min={50}
+                    max={1500}
+                    step={50}
+                    value={c}
+                    onChange={(e) => {
+                      const cups = [...settings.cups];
+                      cups[i] = Math.max(50, Math.min(1500, Number(e.target.value) || 50));
+                      onChange({ cups });
+                    }}
+                  />
+                ))}
           </div>
         </div>
 

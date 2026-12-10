@@ -2,6 +2,8 @@ import { useEffect, useReducer } from 'react';
 
 export type Entry = { id: string; t: number; ml: number };
 
+export type Unit = 'ml' | 'gulps';
+
 export type Settings = {
   goal: number;          // ml per day
   remind: boolean;       // reminders on/off
@@ -9,7 +11,17 @@ export type Settings = {
   end: string;           // "22:00"
   interval: number;      // minutes between reminders
   cups: number[];        // quick-add sizes in ml
+  unit: Unit;            // how amounts are shown and entered (always stored as ml)
+  gulpMl: number;        // estimated ml in one gulp
+  gulpCups: number[];    // quick-add sizes in gulps
 };
+
+/** Rough gulp sizes: an adult swallow from a glass is roughly 20–45 ml. */
+export const GULP_SIZES = [
+  { ml: 20, label: 'Small sips' },
+  { ml: 30, label: 'Normal gulps' },
+  { ml: 45, label: 'Big gulps' },
+] as const;
 
 export type State = {
   entries: Record<string, Entry[]>; // keyed by local YYYY-MM-DD
@@ -32,6 +44,9 @@ export const defaultSettings: Settings = {
   end: '22:00',
   interval: 90,
   cups: [150, 250, 500],
+  unit: 'ml',
+  gulpMl: 30,
+  gulpCups: [2, 5, 10],
 };
 
 const initial: State = { entries: {}, settings: defaultSettings };
@@ -79,6 +94,9 @@ export function parseState(raw: unknown): State | null {
   if (typeof s.end === 'string') settings.end = s.end;
   if (isNum(s.interval)) settings.interval = s.interval;
   if (Array.isArray(s.cups) && s.cups.length && s.cups.every(isNum)) settings.cups = s.cups;
+  if (s.unit === 'ml' || s.unit === 'gulps') settings.unit = s.unit;
+  if (isNum(s.gulpMl) && s.gulpMl >= 5 && s.gulpMl <= 200) settings.gulpMl = s.gulpMl;
+  if (Array.isArray(s.gulpCups) && s.gulpCups.length && s.gulpCups.every(isNum)) settings.gulpCups = s.gulpCups;
   return { entries, settings };
 }
 
@@ -146,6 +164,23 @@ export function useStore() {
     }
   }, [state]);
   return [state, dispatch] as const;
+}
+
+/** ml → number in the chosen unit. `up` rounds gulps up (for "left to go", so it never says 0 too early). */
+export function inUnit(ml: number, s: Settings, up = false): number {
+  if (s.unit === 'ml') return ml;
+  const g = ml / s.gulpMl;
+  return up ? Math.ceil(g) : Math.round(g);
+}
+
+export function unitLabel(n: number, s: Settings): string {
+  return s.unit === 'ml' ? 'ml' : n === 1 ? 'gulp' : 'gulps';
+}
+
+/** e.g. "250 ml" or "8 gulps". */
+export function fmtAmount(ml: number, s: Settings, up = false): string {
+  const n = inUnit(ml, s, up);
+  return `${n.toLocaleString()} ${unitLabel(n, s)}`;
 }
 
 export function totalFor(state: State, day: string): number {

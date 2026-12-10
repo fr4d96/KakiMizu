@@ -255,6 +255,9 @@ h1 { margin: 2px 0 0; font-size: 1.9rem; font-weight: 800; letter-spacing: -0.02
 .cups-edit { display: flex; gap: 6px; }
 .cups-edit input { width: 70px; text-align: center; }
 .stepper { display: flex; align-items: center; gap: 12px; }
+.seg { display: flex; padding: 3px; border-radius: 12px; background: rgba(255, 255, 255, 0.08); border: 1px solid var(--card-b); }
+.seg button { padding: 6px 14px; border-radius: 9px; font-weight: 700; color: var(--muted); transition: background 0.2s, color 0.2s; }
+.seg button.on { background: var(--aqua); color: #04223a; }
 .stepper button { width: 36px; height: 36px; border-radius: 12px; background: rgba(255, 255, 255, 0.1); font-size: 1.3rem; font-weight: 800; }
 .switch { width: 54px; height: 32px; border-radius: 99px; background: rgba(255, 255, 255, 0.15); position: relative; transition: background 0.25s; }
 .switch span { position: absolute; top: 3px; left: 3px; width: 26px; height: 26px; border-radius: 50%; background: #fff; transition: transform 0.35s var(--spring); }

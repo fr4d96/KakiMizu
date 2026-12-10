@@ -7,7 +7,8 @@ import { uid } from './store';
 
 const API = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
 
-export type Progress = { date: string; total: number; goal: number };
+/** gulp_ml > 0 asks the server to phrase reminders in gulps of that size instead of ml. */
+export type Progress = { date: string; total: number; goal: number; gulp_ml?: number };
 export type EnableResult = { ok: true } | { ok: false; reason: 'install' | 'unsupported' | 'denied' | 'server' };
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;

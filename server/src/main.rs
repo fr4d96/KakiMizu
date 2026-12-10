@@ -67,6 +67,9 @@ struct Progress {
     date: String,
     total: u32,
     goal: u32,
+    /// When > 0 the user counts in gulps of this many ml; reminders say gulps instead of ml.
+    #[serde(default)]
+    gulp_ml: u32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -218,11 +221,11 @@ fn parse_hm(s: &str) -> Option<u32> {
 }
 
 const MESSAGES: &[(&str, &str)] = &[
-    ("Mizu is thirsty 💧", "A few sips would make my fins happy. {left} ml to go!"),
-    ("Splash break! 🌊", "Grab a glass — we still need {left} ml today."),
+    ("Mizu is thirsty 💧", "A few sips would make my fins happy. {left} to go!"),
+    ("Splash break! 🌊", "Grab a glass — we still need {left} today."),
     ("Psst… it's me, Mizu 🐉", "My water orb is looking low. Top me up?"),
     ("Hydration check ✨", "You're at {pct}% of your goal. Let's float higher!"),
-    ("Glug glug time 🥤", "{left} ml left until I start glowing."),
+    ("Glug glug time 🥤", "{left} left until I start glowing."),
 ];
 
 fn reminder_text(c: &Client, today: &str, seed: i64) -> (&'static str, String) {
@@ -231,7 +234,16 @@ fn reminder_text(c: &Client, today: &str, seed: i64) -> (&'static str, String) {
     let left = goal.saturating_sub(total);
     let pct = (total as f64 / goal as f64 * 100.0).round() as u32;
     let (title, body) = MESSAGES[(seed.unsigned_abs() as usize) % MESSAGES.len()];
-    (title, body.replace("{left}", &left.to_string()).replace("{pct}", &pct.to_string()))
+    (title, body.replace("{left}", &fmt_left(left, c.progress.gulp_ml)).replace("{pct}", &pct.to_string()))
+}
+
+/// "450 ml", or "15 gulps" when the user measures in gulps (rounded up so it never says 0 too early).
+fn fmt_left(left_ml: u32, gulp_ml: u32) -> String {
+    if gulp_ml == 0 {
+        return format!("{left_ml} ml");
+    }
+    let g = left_ml.div_ceil(gulp_ml);
+    format!("{g} gulp{}", if g == 1 { "" } else { "s" })
 }
 
 /// Who is due for a reminder right now?

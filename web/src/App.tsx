@@ -4,7 +4,7 @@ import { WeekChart } from './components/WeekChart';
 import { SettingsSheet } from './components/SettingsSheet';
 import { Confetti } from './components/Confetti';
 import { InstallPrompt } from './components/InstallPrompt';
-import { dayKey, lineFor, moodFor, streak, totalFor, useStore, type Settings } from './lib/store';
+import { dayKey, fmtAmount, inUnit, lineFor, moodFor, streak, totalFor, unitLabel, useStore, type Settings } from './lib/store';
 import { disableReminders, enableReminders, syncProgress, syncSettings } from './lib/reminders';
 
 function useCountUp(target: number, ms = 700) {
@@ -45,6 +45,7 @@ export default function App() {
   const [sheet, setSheet] = useState(false);
   const [custom, setCustom] = useState(false);
   const [customMl, setCustomMl] = useState(300);
+  const [customGulps, setCustomGulps] = useState(5);
   const [flying, setFlying] = useState<Flying[]>([]);
   const orbRef = useRef<HTMLDivElement>(null);
 
@@ -59,11 +60,19 @@ export default function App() {
     };
   }, []);
 
-  const { goal } = state.settings;
+  const s = state.settings;
+  const { goal } = s;
+  const gulps = s.unit === 'gulps';
   const total = totalFor(state, today);
   const pct = total / goal;
   const mood = moodFor(pct);
-  const shown = useCountUp(total);
+  const shown = useCountUp(inUnit(total, s));
+  const goalShown = inUnit(goal, s);
+  // Quick-add buttons: always an amount in ml plus the label to show.
+  const quick = gulps
+    ? s.gulpCups.map((g) => ({ ml: g * s.gulpMl, label: `+${g} ${unitLabel(g, s)}` }))
+    : s.cups.map((ml) => ({ ml, label: `+${ml} ml` }));
+  const customAmountMl = gulps ? customGulps * s.gulpMl : customMl;
   const entries = [...(state.entries[today] ?? [])].reverse();
   const days = streak(state);
 
@@ -74,8 +83,8 @@ export default function App() {
       first.current = false;
       return;
     }
-    if (state.settings.remind) syncProgress({ date: today, total, goal });
-  }, [total, goal, today, state.settings.remind]);
+    if (state.settings.remind) syncProgress({ date: today, total, goal, gulp_ml: gulpMlFor(s) });
+  }, [total, goal, today, state.settings.remind, s.unit, s.gulpMl]);
 
   const add = useCallback(
     (ml: number, from?: HTMLElement | null) => {
@@ -107,8 +116,8 @@ export default function App() {
   const changeSettings = (patch: Partial<Settings>) => {
     dispatch({ type: 'settings', patch });
     const next = { ...state.settings, ...patch };
-    if (next.remind && ('start' in patch || 'end' in patch || 'interval' in patch || 'goal' in patch)) {
-      syncSettings(next, { date: today, total, goal: next.goal });
+    if (next.remind && ('start' in patch || 'end' in patch || 'interval' in patch || 'goal' in patch || 'unit' in patch || 'gulpMl' in patch)) {
+      syncSettings(next, { date: today, total, goal: next.goal, gulp_ml: gulpMlFor(next) });
     }
   };
 
@@ -118,7 +127,7 @@ export default function App() {
       dispatch({ type: 'settings', patch: { remind: false } });
       return 'Reminders off.';
     }
-    const r = await enableReminders(state.settings, { date: today, total, goal });
+    const r = await enableReminders(state.settings, { date: today, total, goal, gulp_ml: gulpMlFor(s) });
     if (r.ok) {
       dispatch({ type: 'settings', patch: { remind: true } });
       return 'Reminders on! Mizu will nudge you when you fall behind.';
@@ -172,21 +181,21 @@ export default function App() {
           </div>
           <div className="readout">
             <span className="big">{shown.toLocaleString()}</span>
-            <span className="of">/ {goal.toLocaleString()} ml</span>
+            <span className="of">/ {goalShown.toLocaleString()} {unitLabel(goalShown, s)}</span>
           </div>
           <div className="progress" aria-hidden="true">
             <div className="progress-fill" style={{ width: `${Math.min(100, pct * 100)}%` }} />
           </div>
           <p className="sub">
-            {pct >= 1 ? 'Goal reached — Mizu is glowing! ✨' : `${Math.max(0, goal - total).toLocaleString()} ml to go`}
+            {pct >= 1 ? 'Goal reached — Mizu is glowing! ✨' : `${fmtAmount(Math.max(0, goal - total), s, true)} to go`}
           </p>
         </section>
 
         <section className="quick">
-          {state.settings.cups.map((ml, i) => (
-            <button key={i} className="cup" onClick={(e) => add(ml, e.currentTarget)}>
+          {quick.map((q, i) => (
+            <button key={i} className="cup" onClick={(e) => add(q.ml, e.currentTarget)}>
               <CupIcon size={i} />
-              <span>+{ml} ml</span>
+              <span>{q.label}</span>
             </button>
           ))}
           <button className="cup cup-custom" onClick={() => setCustom((c) => !c)} aria-expanded={custom}>
@@ -196,23 +205,35 @@ export default function App() {
         </section>
 
         <div className={`custom ${custom ? 'open' : ''}`}>
-          <input
-            type="range"
-            min={50}
-            max={1000}
-            step={25}
-            value={customMl}
-            onChange={(e) => setCustomMl(Number(e.target.value))}
-            aria-label="Custom amount"
-          />
+          {gulps ? (
+            <input
+              type="range"
+              min={1}
+              max={30}
+              step={1}
+              value={customGulps}
+              onChange={(e) => setCustomGulps(Number(e.target.value))}
+              aria-label="Custom number of gulps"
+            />
+          ) : (
+            <input
+              type="range"
+              min={50}
+              max={1000}
+              step={25}
+              value={customMl}
+              onChange={(e) => setCustomMl(Number(e.target.value))}
+              aria-label="Custom amount"
+            />
+          )}
           <button
             className="primary small"
             onClick={(e) => {
-              add(customMl, e.currentTarget);
+              add(customAmountMl, e.currentTarget);
               setCustom(false);
             }}
           >
-            Add {customMl} ml
+            Add {gulps ? `${customGulps} ${unitLabel(customGulps, s)}` : `${customMl} ml`}
           </button>
         </div>
 
@@ -227,7 +248,7 @@ export default function App() {
               {entries.map((e) => (
                 <li key={e.id}>
                   <span className="drop">💧</span>
-                  <span className="ml">{e.ml} ml</span>
+                  <span className="ml">{fmtAmount(e.ml, s)}</span>
                   <span className="time">{timeFmt.format(e.t)}</span>
                   <button className="x" onClick={() => dispatch({ type: 'remove', id: e.id, day: today })} aria-label="Remove">
                     ×
@@ -264,6 +285,11 @@ export default function App() {
       />
     </div>
   );
+}
+
+/** Gulp size the reminder server should count in, or 0 to keep it in ml. */
+function gulpMlFor(s: Settings): number {
+  return s.unit === 'gulps' ? s.gulpMl : 0;
 }
 
 function CupIcon({ size }: { size: number }) {
