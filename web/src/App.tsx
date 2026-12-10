@@ -11,7 +11,7 @@ import { AchievementsSheet } from './components/AchievementsSheet';
 import { PanelSheet } from './components/PanelSheet';
 import { LEVEL_COINS, progressFor, type Badge } from './lib/achievements';
 import { balance, REVIVE_COST } from './lib/shop';
-import { isRankUp, questsFor, weekMap } from './lib/game';
+import { isRankUp, questsFor, weekMap, xpForDay } from './lib/game';
 import { OVERFED_AT, dayKey, expectedShare, fmtAmount, inUnit, isRevived, lineFor, moodFor, REVIVED_LINE, streak, totalFor, unitLabel, useStore, type Settings } from './lib/store';
 import { disableReminders, enableReminders, syncProgress, syncSettings } from './lib/reminders';
 import { petName } from './lib/pets';
@@ -89,7 +89,7 @@ export default function App() {
   useEffect(() => setSfxEnabled(s.sfxEnabled), [s.sfxEnabled]);
   useEffect(() => setMusicEnabled(s.musicEnabled), [s.musicEnabled]);
   // Sheets whoosh open and closed.
-  const anyOpen = sheet || shopOpen || achOpen || panel !== null;
+  const anyOpen = sheet || shopOpen || achOpen || panel !== null || custom;
   const wasOpen = useRef(anyOpen);
   useEffect(() => {
     if (anyOpen !== wasOpen.current) playSfx(anyOpen ? 'open' : 'close');
@@ -239,7 +239,7 @@ export default function App() {
   const revive = () => {
     if (!canRevive) return;
     changeSettings({ shop: { ...s.shop, spent: s.shop.spent + REVIVE_COST } });
-    dispatch({ type: 'revive', day: today, goal });
+    dispatch({ type: 'revive', day: today, goal, xp: xpForDay(state, today) });
     setParty((p) => p + 1);
     navigator.vibrate?.([20, 60, 20]);
     playSfx('levelUp', 0.35);
@@ -433,45 +433,12 @@ export default function App() {
               <span>{q.label}</span>
             </button>
           ))}
-          <button className="cup cup-custom" onClick={() => setCustom((c) => !c)} aria-expanded={custom}>
+          <button className="cup cup-custom" onClick={() => setCustom(true)} aria-haspopup="dialog">
             <span className="plus">＋</span>
             <span>Custom</span>
           </button>
         </section>
 
-        <div className={`custom ${custom ? 'open' : ''}`}>
-          {gulps ? (
-            <input
-              type="range"
-              min={1}
-              max={30}
-              step={1}
-              value={customGulps}
-              onChange={(e) => setCustomGulps(Number(e.target.value))}
-              aria-label="Custom number of sips"
-            />
-          ) : (
-            <input
-              type="range"
-              min={50}
-              max={1000}
-              step={25}
-              value={customMl}
-              onChange={(e) => setCustomMl(Number(e.target.value))}
-              aria-label="Custom amount"
-            />
-          )}
-          <button
-            className="primary small"
-            data-sfx="none"
-            onClick={(e) => {
-              add(customAmountMl, e.currentTarget);
-              setCustom(false);
-            }}
-          >
-            Add {gulps ? `${customGulps} ${unitLabel(customGulps, s)}` : `${customMl} ml`}
-          </button>
-        </div>
 
       </main>
 
@@ -527,6 +494,55 @@ export default function App() {
         </div>
       )}
 
+      <PanelSheet open={custom} onClose={() => setCustom(false)} label="Custom amount">
+        <section className="card panel custom-sheet">
+          <div className="panel-head">
+            <h3>💧 Custom amount</h3>
+          </div>
+          <p className="custom-amount">
+            {gulps ? (
+              <>
+                {customGulps} <small>{unitLabel(customGulps, s)}</small>
+              </>
+            ) : (
+              <>
+                {customMl} <small>ml</small>
+              </>
+            )}
+          </p>
+          {gulps ? (
+            <input
+              type="range"
+              min={1}
+              max={30}
+              step={1}
+              value={customGulps}
+              onChange={(e) => setCustomGulps(Number(e.target.value))}
+              aria-label="Custom number of sips"
+            />
+          ) : (
+            <input
+              type="range"
+              min={50}
+              max={1000}
+              step={25}
+              value={customMl}
+              onChange={(e) => setCustomMl(Number(e.target.value))}
+              aria-label="Custom amount"
+            />
+          )}
+          <button
+            className="primary"
+            data-sfx="none"
+            onClick={(e) => {
+              add(customAmountMl, e.currentTarget);
+              setCustom(false);
+            }}
+          >
+            Add {gulps ? `${customGulps} ${unitLabel(customGulps, s)}` : `${customMl} ml`}
+          </button>
+        </section>
+      </PanelSheet>
       <PanelSheet open={panel === 'quests'} onClose={() => setPanel(null)} label="Daily quests">
         <Quests quests={quests} name={name} />
       </PanelSheet>

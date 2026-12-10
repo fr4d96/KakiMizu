@@ -33,12 +33,15 @@ export const GULP_SIZES = [
 export type State = {
   entries: Record<string, Entry[]>; // keyed by local YYYY-MM-DD
   settings: Settings;
-  /** Days (day key → ml) the pet was revived from overdrinking; that day's log was trimmed back to the goal, given here. A revived day never counts as hitting the goal. */
-  revived?: Record<string, number>;
+  /** Days the pet was revived from overdrinking. A revived day never counts as hitting the goal. */
+  revived?: Record<string, Revive>;
 };
 
+/** One revive: the day's log was shrunk to `ml` (the goal), and the day keeps at least `xp` (what it had earned before). */
+export type Revive = { ml: number; xp: number };
+
 export type Action =
-  | { type: 'revive'; day: string; goal: number }
+  | { type: 'revive'; day: string; goal: number; xp: number }
   | { type: 'add'; ml: number; day: string }
   | { type: 'remove'; id: string; day: string }
   | { type: 'settings'; patch: Partial<Settings> }
@@ -169,7 +172,8 @@ function reducer(state: State, a: Action): State {
       // Each drink keeps its time and still counts as a drink, so quests like "4 separate times" hold.
       const old = state.entries[a.day] ?? [];
       const total = old.reduce((n, e) => n + e.ml, 0);
-      if (total <= a.goal || old.length > a.goal) return { ...state, revived: { ...state.revived, [a.day]: a.goal } };
+      const revived = { ...state.revived, [a.day]: { ml: a.goal, xp: a.xp } };
+      if (total <= a.goal || old.length > a.goal) return { ...state, revived };
       const list = old.map((e) => ({ ...e, ml: Math.max(1, Math.floor((e.ml * a.goal) / total)) }));
       // Rounding leaves a few ml over or under: settle them on the biggest drink.
       const big = list.reduce((b, e, i) => (e.ml > list[b].ml ? i : b), 0);
@@ -177,7 +181,7 @@ function reducer(state: State, a: Action): State {
       return {
         ...state,
         entries: { ...state.entries, [a.day]: list },
-        revived: { ...state.revived, [a.day]: a.goal },
+        revived,
       };
     }
     case 'settings':
@@ -305,11 +309,18 @@ const lines: Record<Mood, string[]> = {
   ecstatic: ['GOAL! I’m glowing! 🎉', 'Best. Day. Ever.', 'Full tank, full heart 💙', 'We did it, partner!'],
 };
 
-/** Keep only well-formed `day → ml` pairs. */
-function parseRevived(raw: unknown): Record<string, number> | undefined {
+/** Keep only well-formed revives. 1.1.3 saved a bare ml number per day; those load with no XP kept. */
+function parseRevived(raw: unknown): Record<string, Revive> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const out: Record<string, number> = {};
-  for (const [d, ml] of Object.entries(raw)) if (DAY_RE.test(d) && isNum(ml)) out[d] = ml;
+  const out: Record<string, Revive> = {};
+  for (const [d, v] of Object.entries(raw)) {
+    if (!DAY_RE.test(d)) continue;
+    if (isNum(v)) out[d] = { ml: v, xp: 0 };
+    else if (v && typeof v === 'object' && isNum((v as Revive).ml)) {
+      const xp = (v as Revive).xp;
+      out[d] = { ml: (v as Revive).ml, xp: isNum(xp) ? Math.max(0, xp) : 0 };
+    }
+  }
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -320,7 +331,7 @@ export function hitGoal(state: State, day: string, total = totalFor(state, day))
 
 /** Whether the pet was revived today and nothing more has been drunk since. */
 export function isRevived(state: State, day: string, total: number): boolean {
-  const at = state.revived?.[day];
+  const at = state.revived?.[day]?.ml;
   return at !== undefined && total <= at;
 }
 

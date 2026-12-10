@@ -31,7 +31,8 @@ export function xpForDay(state: State, day: string): number {
   const total = totalFor(state, day);
   const volume = Math.round(Math.min(total, goal * VOLUME_CAP) / 10);
   const quests = questsFor(state, day).filter((q) => q.done).length * QUEST_XP;
-  return volume + quests + (hitGoal(state, day, total) ? GOAL_XP : 0);
+  const xp = volume + quests + (hitGoal(state, day, total) ? GOAL_XP : 0);
+  return Math.max(xp, state.revived?.[day]?.xp ?? 0); // a revive keeps the XP the day had already earned
 }
 
 export function totalXp(state: State): number {
