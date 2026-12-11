@@ -1,0 +1,528 @@
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { BugReportSheet } from '../components/BugReportSheet';
+import { TitleMenu } from '../components/TitleMenu';
+import type { HomeName } from '../lib/home';
+import './budget.css';
+import { EntrySheet } from './components/EntrySheet';
+import { ActivityView } from './components/ActivityView';
+import { HomeView } from './components/HomeView';
+import { PlanView } from './components/PlanView';
+import { InsightsView } from './components/InsightsView';
+import { MoreView } from './components/MoreView';
+import { PaySheet, QrFormSheet, QrViewSheet } from './components/QrSheets';
+import { saveQrImage, saveTextFile } from './files';
+import { LimitSheet } from './components/LimitSheet';
+import { FundSheet } from './components/FundSheet';
+import { CategorySheet } from './components/CategorySheet';
+import { ConfirmSheet, type Confirm } from './components/ConfirmSheet';
+import { SyncSheet } from './components/SyncSheet';
+import { useSheetSync } from './useSheetSync';
+import { moreLabel, readConfig, readQueue, statusLabel } from './lib/sheet';
+import { limitPatch, removeLimitPatch, type CategoryScope } from './lib/plan';
+import { rm } from './format';
+import { backupFileName, backupText, buildBackup, buildQrExport, cleanQrCodes, csvFileName, demoPrefs, makeDemo, MAX_BACKUP_BYTES, mergeQr, parseBackup, prefsAfterImport, qrFileNameExport, toCsv } from './lib/backup';
+import { IMPORT_DONE, IMPORT_TITLE, RESET_DONE, RESET_SAMPLE, RESET_SAMPLE_DONE, backupDoneText, deleteFundMessage, importFailed, importIsDestructive, importMessage, isPayHash, motionLabel, motionOn, resetReal, startsInSample, welcomeBack } from './lib/more';
+import { MAX_QR_FILE_BYTES, qrImportNote } from './lib/qr';
+import { dayKeyOf, monthKeyOf, monthOf } from './lib/dates';
+import { defaultFilters, type ActivityFilters } from './lib/activity';
+import { SAVE_FAILED, actions, budgetReducer, type BudgetAction, initialState, tryWriteRecords, useBudgetStore, type EntryInput, type FundInput } from './lib/store';
+import { budgetFor, categoryOptions, monthTotal } from './lib/totals';
+import { DEFAULT_CATEGORIES, QR_KEY, STORAGE_KEY, type Entry, type Fund, type QrCode } from './lib/types';
+
+type Page = 'home' | 'activity' | 'plan' | 'more';
+
+const PAGES: { id: Page; icon: string; label: string }[] = [
+  { id: 'home', icon: '🏠', label: 'Home' },
+  { id: 'activity', icon: '🧾', label: 'Activity' },
+  { id: 'plan', icon: '🎯', label: 'Plan' },
+  { id: 'more', icon: '⚙️', label: 'More' },
+];
+
+/** The sample shows only while nothing has ever been saved here (app.js: no stored data, not started). */
+function hasStoredData(): boolean {
+  try { return localStorage.getItem(STORAGE_KEY) !== null; } catch { return false; }
+}
+/** A saved Sheet connection or unsent changes also mean "not a new install" (app.js `isDemo`). */
+function sheetState(): { connected: boolean; queued: number } {
+  try { return { connected: !!readConfig(localStorage), queued: readQueue(localStorage).length }; } catch { return { connected: false, queued: 0 }; }
+}
+
+type Toast = { id: number; text: string; detail?: string; undo?: () => void };
+
+type Props = {
+  onPick: (home: HomeName) => void;
+  swapped: boolean;
+  /** "1,250 / 2,000 ml" for the title menu. */
+  waterSummary: string;
+};
+
+/** The KakiBudget home: header, page row, the Home page, and the Add / edit sheet. */
+export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
+  const store = useBudgetStore();
+  const [sample, setSample] = useState(() => startsInSample({ hasData: hasStoredData(), started: store.state.prefs.started, blocked: store.state.dataBlocked, ...sheetState() }));
+  // Sample data lives in memory only and never reaches storage.
+  const [demo, demoDispatch] = useReducer(budgetReducer, undefined, () => ({ ...initialState(), data: makeDemo(), prefs: demoPrefs() }));
+  const active = sample ? demo : store.state;
+  // Google Sheet sync is layered on top: the change is saved here first, then queued for the Sheet.
+  // Sample data and device-only changes (limits, hide amounts, QR) never reach it.
+  const { sync, snap, queueAfterReplace } = useSheetSync({
+    records: store.state.data,
+    apply: (records) => store.dispatch(actions.replaceAll(records)),
+    sample,
+    blocked: store.state.dataBlocked,
+  });
+  const dispatch = (a: BudgetAction) => {
+    if (sample) { demoDispatch(a); return; }
+    store.dispatch(a);
+    sync.queueAction(a);
+  };
+  const { entries, funds } = active.data;
+  const hideAmounts = store.state.prefs.hideAmounts;
+
+  const now = useMemo(() => new Date(), []);
+  const currentMonth = monthKeyOf(now);
+  const [month, setMonth] = useState(currentMonth);
+  const [page, setPage] = useState<Page>('home');
+  const [filters, setFilters] = useState<ActivityFilters>(defaultFilters);
+  const [sheet, setSheet] = useState(false);
+  const [editing, setEditing] = useState<Entry | null>(null);
+  const [more, setMore] = useState<'list' | 'insights'>('list');
+  const [limitOpen, setLimitOpen] = useState(false);
+  const [fundOpen, setFundOpen] = useState(false);
+  const [fundEditing, setFundEditing] = useState<Fund | null>(null);
+  const [cat, setCat] = useState<{ key: string; scope: CategoryScope }>({ key: '', scope: 'month' });
+  const [catOpen, setCatOpen] = useState(false);
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [qrSheet, setQrSheet] = useState<null | 'pay' | 'view' | 'form'>(null);
+  const [bugOpen, setBugOpen] = useState(false);
+  const [qrId, setQrId] = useState<string | null>(null);
+  const [prefill, setPrefill] = useState<{ category: string; description: string } | null>(null);
+  const [systemReduced, setSystemReduced] = useState(() => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const toastTimer = useRef(0);
+  const sampleRef = useRef(sample);
+  sampleRef.current = sample;
+
+  const notify = useCallback((text: string, detail?: string, undo?: () => void) => {
+    window.clearTimeout(toastTimer.current);
+    setToast({ id: Date.now(), text, detail, undo });
+    toastTimer.current = window.setTimeout(() => setToast(null), undo ? 7000 : 3500);
+  }, []);
+  useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+
+  const suffix = sample ? ' Sample only; your real data is untouched.' : '';
+  const defaultDate = month === currentMonth ? dayKeyOf(now) : month + '-01';
+
+  const openAdd = () => { setEditing(null); setPrefill(null); setSheet(true); };
+  const openEdit = (id: string) => {
+    const e = entries.find((x) => x.id === id);
+    if (!e) return;
+    setPrefill(null);
+    setEditing(e);
+    setSheet(true);
+  };
+
+  // Real data is written first: if the browser refuses, nothing changes and the form shows why (app.js `commit`).
+  const refuses = (action: BudgetAction): boolean => !sample && !tryWriteRecords(budgetReducer(store.state, action).data);
+
+  const save = (input: EntryInput, wasEdit: boolean): string | void => {
+    const action = actions.putEntry(input);
+    if (refuses(action)) return SAVE_FAILED;
+    dispatch(action);
+    const e = action.type === 'entry/put' ? action.entry : null;
+    const m = e ? monthOf(e) : null;
+    if (m) setMonth(m);
+    // A year-only record has no month to show on Home: jump to Activity, all time (app.js does the same from Home).
+    else if (page === 'home') { setFilters((f) => ({ ...f, scope: 'all' })); setPage('activity'); }
+    else setFilters((f) => ({ ...f, scope: 'all' }));
+    setSheet(false);
+    notify(wasEdit ? 'Changes saved' : input.amount < 0 ? 'Refund recorded' : 'Expense added', 'One less thing to remember.' + suffix);
+  };
+
+  const remove = (entry: Entry) => {
+    dispatch(actions.delEntry(entry.id));
+    setSheet(false);
+    const wasSample = sample;
+    notify('Expense deleted.' + (sample ? ' · sample only' : ''), undefined, () => {
+      if (wasSample !== sampleRef.current) return;
+      dispatch(actions.putEntry(entry));
+      notify('Expense restored.');
+    });
+  };
+
+  const locked = store.state.dataBlocked && !sample;
+  const limit = budgetFor(active.prefs, month);
+
+  // The monthly limit is a preference: on this device only (never the Sheet), and in memory only in sample mode.
+  const saveLimit = (amount: number, asDefault: boolean) => {
+    dispatch(actions.setPrefs(limitPatch(active.prefs, month, amount, asDefault)));
+    setLimitOpen(false);
+    notify('Plan saved', 'A little intention, set.' + suffix);
+  };
+  const removeLimit = () => {
+    dispatch(actions.setPrefs(removeLimitPatch(active.prefs, month)));
+    setLimitOpen(false);
+    notify("This month's limit has been removed." + (sample ? ' · sample only' : ''));
+  };
+
+  const openFund = (fund: Fund | null) => { setFundEditing(fund); setFundOpen(true); };
+  const saveFund = (input: FundInput, wasEdit: boolean): string | void => {
+    const action = actions.putFund(input);
+    if (refuses(action)) return SAVE_FAILED;
+    dispatch(action);
+    setFundOpen(false);
+    notify(wasEdit ? 'Changes saved' : 'Funds recorded', 'A little coming in, accounted for.' + suffix);
+  };
+  const askDeleteFund = (fund: Fund) => {
+    setConfirm({
+      title: 'Remove these funds?',
+      message: deleteFundMessage(fund.description, rm(fund.amount), connected && !sample),
+      accept: 'Delete funds',
+      onAccept: () => {
+        dispatch(actions.delFund(fund.id));
+        setConfirmOpen(false);
+        const wasSample = sample;
+        notify('Funds removed.' + (sample ? ' · sample only' : ''), undefined, () => {
+          if (wasSample !== sampleRef.current) return;
+          dispatch(actions.putFund(fund));
+          notify('Funds restored.');
+        });
+      },
+    });
+    setConfirmOpen(true);
+  };
+
+  const openCategory = (key: string, scope: CategoryScope) => { setCat({ key, scope }); setCatOpen(true); };
+  const categoryEdit = (id: string) => { setCatOpen(false); openEdit(id); };
+  const categoryActivity = () => {
+    setFilters((f) => ({ ...f, scope: cat.scope, query: '', category: cat.key }));
+    setCatOpen(false);
+    setPage('activity');
+  };
+
+  const goPage = (p: Page) => { setPage(p); if (p === 'more') setMore('list'); };
+
+  const askConfirm = (c: Confirm) => {
+    setConfirm({ ...c, onAccept: () => { setConfirmOpen(false); c.onAccept(); } });
+    setConfirmOpen(true);
+  };
+
+  // app.js `useRealTracker`: leave the sample for the real tracker, back on a clean Home.
+  const makeItYours = () => {
+    setSample(false);
+    store.dispatch(actions.setPrefs({ started: true }));
+    setMonth(currentMonth);
+    setFilters(defaultFilters());
+    setPage('home');
+    notify(welcomeBack(store.state.data.entries.length > 0));
+  };
+
+  const exploreSample = () => {
+    if (sample) { makeItYours(); return; }
+    demoDispatch(actions.replaceAll(makeDemo(), demoPrefs()));
+    setSample(true);
+    setMonth(currentMonth);
+    setFilters(defaultFilters());
+    setPage('home');
+    notify('Sample playground. Your real data stays untouched.');
+  };
+
+  // app.js: the sync line opens the connection; in sample mode it first offers to switch to the real tracker.
+  const openSync = () => {
+    if (!sample) { setSyncOpen(true); return; }
+    askConfirm({
+      title: 'Connect your own story?',
+      message: 'Sample data is never synced. Switch to your real tracker before connecting your Google Sheet.',
+      accept: 'Use my tracker',
+      calm: true,
+      onAccept: () => { makeItYours(); setSyncOpen(true); },
+    });
+  };
+  const syncLine = statusLabel(snap, sample);
+  const syncTitle = sample ? 'Sample data is never synced' : snap.status.detail || snap.status.text;
+  const dotKind = sample ? 'demo' : snap.connected ? snap.status.kind : 'local';
+
+
+  // ---- More: backups, CSV, reset ----
+  const connected = snap.connected;
+  const downloadBackup = async () => {
+    const file = buildBackup(active.data, active.prefs, store.state.qr, sample);
+    const r = await saveTextFile(backupFileName(sample), backupText(file), 'application/json');
+    if (r !== 'cancelled') notify(backupDoneText(sample));
+  };
+  const exportCsv = async () => {
+    await saveTextFile(csvFileName(sample), toCsv(active.data.entries), 'text/csv;charset=utf-8', false);
+    notify('Spreadsheet exported.');
+  };
+  const importBackup = async (file: File) => {
+    try {
+      if (file.size > MAX_BACKUP_BYTES) throw new Error('This backup is larger than 20 MB. Split or reduce it before importing.');
+      const parsed = parseBackup(await file.text(), file.size);
+      const info = {
+        fileName: file.name, entries: parsed.data.entries.length, funds: parsed.data.funds.length,
+        existing: store.state.data.entries.length + store.state.data.funds.length, connected, sampleFile: parsed.sample,
+      };
+      askConfirm({
+        title: IMPORT_TITLE, message: importMessage(info), accept: 'Import backup', calm: !importIsDestructive(info),
+        onAccept: () => {
+          // Data, budgets and QR codes are restored on this device; with a Sheet connected the data goes to it as a `replace`.
+          const action = actions.replaceAll(parsed.data, prefsAfterImport(store.state.prefs, parsed.preferences), parsed.qrCodes);
+          store.dispatch(action);
+          setSample(false);
+          queueAfterReplace(action);
+          setMonth(currentMonth);
+          setFilters({ ...defaultFilters(), scope: 'all' });
+          setPage('activity');
+          notify(IMPORT_DONE);
+        },
+      });
+    } catch (err) {
+      notify(importFailed((err as Error).message));
+    }
+  };
+  const askReset = () => {
+    if (sample) {
+      askConfirm({
+        ...RESET_SAMPLE, calm: true,
+        onAccept: () => { demoDispatch(actions.replaceAll(makeDemo(), demoPrefs())); setMonth(currentMonth); notify(RESET_SAMPLE_DONE); },
+      });
+      return;
+    }
+    askConfirm({
+      ...resetReal(connected),
+      onAccept: () => {
+        const action = actions.reset();
+        store.dispatch(action);
+        queueAfterReplace(action);
+        setMonth(currentMonth);
+        setPage('home');
+        notify(RESET_DONE);
+      },
+    });
+  };
+
+  // ---- Payment QR codes: kept on this device, the same in sample mode, never sent to the Sheet ----
+  const codes = store.state.qr;
+  const codesRef = useRef(codes);
+  codesRef.current = codes;
+  const qrCode = codes.find((c) => c.id === qrId) ?? null;
+  const showQr = (id: string) => { setQrId(id); setQrSheet('view'); };
+  const showQrForm = (id: string | null) => { setQrId(id); setQrSheet('form'); };
+  const storable = (list: QrCode[]) => {
+    try { localStorage.setItem(QR_KEY, JSON.stringify(list)); return true; } catch { return false; }
+  };
+  const saveQr = (input: { id?: string; label: string; note: string; image: string }): string => {
+    const action = actions.putQr(input);
+    if (action.type !== 'qr/put') return '';
+    const next = input.id && codes.some((c) => c.id === input.id) ? codes.map((c) => (c.id === input.id ? action.code : c)) : [...codes, action.code];
+    if (!storable(next)) return 'This browser could not save the QR code. Storage may be full; try a smaller screenshot.';
+    store.dispatch(action);
+    setQrSheet(null);
+    notify(input.id ? 'QR code updated' : 'QR code added', `${input.label} is one tap away.`);
+    return '';
+  };
+  const askDeleteQr = (q: QrCode) => {
+    askConfirm({
+      title: 'Remove this QR code?', message: `Delete the QR code for ${q.label}? This only removes it from KakiBudget.`, accept: 'Delete QR code',
+      onAccept: () => {
+        const index = codes.findIndex((c) => c.id === q.id);
+        if (index < 0) return;
+        store.dispatch(actions.delQr(q.id));
+        setQrSheet(null);
+        notify('QR code removed.', undefined, () => {
+          const now = codesRef.current;
+          if (now.some((c) => c.id === q.id)) return;
+          const next = [...now];
+          next.splice(Math.min(index, next.length), 0, q);
+          store.dispatch({ type: 'external', state: { qr: next } });
+          notify('QR code restored.');
+        });
+      },
+    });
+  };
+  const saveQrImageNow = async (q: QrCode) => {
+    const r = await saveQrImage(q);
+    if (r === 'downloaded') notify('QR image saved. Open your bank app and choose it from your gallery.');
+    else if (r === 'failed') notify('Could not open the share sheet. Press and hold the QR image to save it instead.');
+  };
+  const logOrder = (q: QrCode) => {
+    setQrSheet(null);
+    setEditing(null);
+    setPrefill({ category: 'Food ordering', description: q.label });
+    setSheet(true);
+  };
+  const sendQr = async () => {
+    if (!codes.length) { notify('There are no QR codes to send yet.'); return; }
+    const r = await saveTextFile(qrFileNameExport(), backupText(buildQrExport(codes)), 'application/json');
+    if (r !== 'cancelled') notify('QR codes downloaded. Open this file with Import QR codes on the other phone.');
+  };
+  const importQr = async (file: File) => {
+    try {
+      if (file.size > MAX_QR_FILE_BYTES) throw new Error('This file is larger than 20 MB.');
+      const incoming = cleanQrCodes(JSON.parse(await file.text()));
+      if (!incoming.length) throw new Error('No QR codes were found in this file.');
+      const m = mergeQr(codesRef.current, incoming);
+      if (!storable(m.next)) throw new Error('Browser storage is full or blocked.');
+      store.dispatch({ type: 'external', state: { qr: m.next } });
+      notify(qrImportNote(m.added, m.updated));
+    } catch (err) {
+      notify('Could not import QR codes: ' + (err as Error).message);
+    }
+  };
+
+  // The device's reduce-motion setting always wins over the app setting.
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const mq = matchMedia('(prefers-reduced-motion: reduce)');
+    const on = () => setSystemReduced(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  const reduceMotion = store.state.prefs.reduceMotion;
+  const animate = motionOn(systemReduced, reduceMotion);
+
+  // `#budget/pay` (and the old `#pay`) opens the Pay sheet; Shell has already picked this home.
+  useEffect(() => {
+    const open = () => {
+      if (!isPayHash(location.hash)) return;
+      history.replaceState(null, '', '#budget');
+      setPage('home');
+      setQrSheet('pay');
+    };
+    open();
+    window.addEventListener('hashchange', open);
+    return () => window.removeEventListener('hashchange', open);
+  }, []);
+
+  const summaries = { mizu: waterSummary, budget: sample ? 'Sample data' : `${rm(monthTotal(entries, currentMonth))} this month` };
+
+  return (
+    <div className={`app budget-app${hideAmounts ? ' amounts-hidden' : ''}${animate ? '' : ' motion-off'}`}>
+      <header className="top">
+        <div className="brand">
+          <TitleMenu current="budget" summaries={summaries} onPick={onPick} swapped={swapped} />
+        </div>
+        <div className="top-actions">
+          <button className="icon-btn" onClick={() => setQrSheet('pay')} aria-label="Show payment QR codes" aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7" rx="1.5" />
+              <rect x="14" y="3" width="7" height="7" rx="1.5" />
+              <rect x="3" y="14" width="7" height="7" rx="1.5" />
+              <path d="M14 14h3v3h-3zM21 14v.01M14 21h.01M17 21h4v-4" />
+            </svg>
+          </button>
+          <button
+            className="icon-btn"
+            onClick={() => store.dispatch(actions.setPrefs({ hideAmounts: !hideAmounts }))}
+            aria-pressed={hideAmounts}
+            aria-label={hideAmounts ? 'Show amounts on screen' : 'Hide amounts on screen'}
+          >
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+              <circle cx="12" cy="12" r="3" />
+              {hideAmounts && <path d="M4 4l16 16" />}
+            </svg>
+          </button>
+          <button className="icon-btn bug-btn" onClick={() => setBugOpen(true)} aria-label="Report a bug" aria-haspopup="dialog">
+            <span aria-hidden="true">🐞</span>
+          </button>
+        </div>
+      </header>
+
+      <nav className="game-nav budget-nav" aria-label="KakiBudget pages">
+        {PAGES.map((p) => (
+          <button key={p.id} className={`nav-btn${page === p.id ? ' on' : ''}`} aria-current={page === p.id ? 'page' : undefined} onClick={() => goPage(p.id)}>
+            <span className="nav-ico" aria-hidden="true">{p.icon}</span>
+            <span className="nav-label">{p.label}</span>
+          </button>
+        ))}
+      </nav>
+
+      <main className="budget-main">
+        {sample && (
+          <div className="b-demo" role="status">
+            <span><i aria-hidden="true" />A fresh look, with sample data</span>
+            <button onClick={makeItYours}>Make it yours ↗</button>
+          </div>
+        )}
+        {(store.state.dataBlocked || store.state.issue) && <p className="b-warn" role="alert">{store.state.issue}</p>}
+        {store.saveError && !sample && <p className="b-warn" role="alert">This browser could not save the change. Check that browser storage is available.</p>}
+        {/* Only worth a row once a Sheet is connected (or in sample mode); "Saved on this device" alone just pushes the history down. */}
+        {(sample || connected) && <button className="b-sync" onClick={openSync} title={syncTitle} aria-label={`${syncLine}${!sample && snap.status.detail ? '. ' + snap.status.detail : ''}. Open Google Sheets connection`}>
+          <span className={`b-sync-dot ${dotKind}`} aria-hidden="true" />
+          <span>{syncLine}</span>
+        </button>}
+        {page === 'home' ? (
+          <HomeView entries={entries} prefs={{ ...active.prefs, hideAmounts }} month={month} now={now} onMonth={setMonth} onEdit={openEdit} onAdd={openAdd} onSeeAll={() => setPage('activity')} onPlan={() => setLimitOpen(true)} />
+        ) : page === 'activity' ? (
+          <ActivityView entries={entries} month={month} now={now} currentMonth={currentMonth} filters={filters} onFilters={setFilters} onMonth={setMonth} onEdit={openEdit} onAdd={openAdd} />
+        ) : page === 'plan' ? (
+          <PlanView
+            entries={entries}
+            funds={funds}
+            prefs={active.prefs}
+            month={month}
+            currentMonth={currentMonth}
+            locked={locked}
+            onMonth={setMonth}
+            onLimit={() => setLimitOpen(true)}
+            onCategory={(k) => openCategory(k, 'month')}
+            onAddFund={() => openFund(null)}
+            onEditFund={openFund}
+            onDeleteFund={askDeleteFund}
+          />
+        ) : more === 'insights' ? (
+          <InsightsView entries={entries} month={month} now={now} hideAmounts={hideAmounts} onMonth={setMonth} onBack={() => setMore('list')} onCategory={(k) => openCategory(k, 'all')} />
+        ) : (
+          <MoreView
+            onInsights={() => setMore('insights')} syncLabel={moreLabel(snap, sample)} onSync={openSync}
+            qrCount={codes.length} onPay={() => setQrSheet('pay')} onPlan={() => setLimitOpen(true)}
+            motionOn={animate} motionLabel={motionLabel(systemReduced, reduceMotion)} motionLocked={systemReduced}
+            onMotion={() => store.dispatch(actions.setPrefs({ reduceMotion: !reduceMotion }))}
+            sample={sample} onSample={exploreSample}
+            onBackup={() => { void downloadBackup(); }} onImport={(f) => { void importBackup(f); }} onCsv={() => { void exportCsv(); }}
+            onSendQr={() => { void sendQr(); }} onImportQr={(f) => { void importQr(f); }} onReset={askReset}
+          />
+        )}
+      </main>
+
+      {toast && (
+        <div className="b-toast" role="status" aria-live="polite" key={toast.id}>
+          <span><b>{toast.text}</b>{toast.detail && <small>{toast.detail}</small>}</span>
+          {toast.undo && <button onClick={() => { toast.undo?.(); }}>Undo</button>}
+        </div>
+      )}
+
+      <section className="quick budget-quick">
+        <button className="cup cup-custom budget-add" onClick={openAdd} aria-haspopup="dialog" disabled={store.state.dataBlocked && !sample}>
+          <span className="plus" aria-hidden="true">＋</span>
+          <span>Add expense</span>
+        </button>
+      </section>
+
+      <EntrySheet
+        open={sheet}
+        onClose={() => setSheet(false)}
+        entry={editing}
+        defaultDate={defaultDate}
+        categories={categoryOptions(entries, DEFAULT_CATEGORIES)}
+        prefill={prefill}
+        sample={sample}
+        connected={connected}
+        onSave={save}
+        onDelete={remove}
+      />
+      <LimitSheet open={limitOpen} onClose={() => setLimitOpen(false)} month={month} current={limit} sample={sample} onSave={saveLimit} onRemove={removeLimit} />
+      <FundSheet open={fundOpen} onClose={() => setFundOpen(false)} fund={fundEditing} sample={sample} onSave={saveFund} />
+      <CategorySheet open={catOpen} onClose={() => setCatOpen(false)} category={cat.key} scope={cat.scope} entries={entries} month={month} now={now} onEdit={categoryEdit} onActivity={categoryActivity} />
+      <SyncSheet open={syncOpen} onClose={() => setSyncOpen(false)} sync={sync} snap={snap} blocked={store.state.dataBlocked} ask={askConfirm} notify={(t) => notify(t)} />
+      <BugReportSheet open={bugOpen} onClose={() => setBugOpen(false)} />
+      <PaySheet open={qrSheet === 'pay'} onClose={() => setQrSheet(null)} codes={codes} onOpen={showQr} onEdit={showQrForm} onAdd={() => showQrForm(null)} />
+      <QrViewSheet open={qrSheet === 'view'} onClose={() => setQrSheet(null)} code={qrCode} onSave={(q) => { void saveQrImageNow(q); }} onLog={logOrder} onEdit={(q) => showQrForm(q.id)} />
+      <QrFormSheet open={qrSheet === 'form'} onClose={() => setQrSheet(null)} code={qrCode} onSave={saveQr} onDelete={askDeleteQr} />
+      <ConfirmSheet open={confirmOpen} confirm={confirm} onClose={() => setConfirmOpen(false)} />
+    </div>
+  );
+}

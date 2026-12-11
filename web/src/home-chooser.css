@@ -1,0 +1,30 @@
+/* First-run chooser: same blue-to-green page as the splash, cream/ink cards. */
+.chooser {
+  position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+  padding: calc(var(--sat) + 24px) calc(var(--sar) + 20px) max(calc(var(--sab) + 60px), 94px) calc(var(--sal) + 20px);
+  background: radial-gradient(rgba(255, 255, 255, 0.07) 1.5px, transparent 1.6px) 0 0 / 22px 22px, linear-gradient(135deg, #3346d3 0%, #0f6e56 100%) #3346d3;
+  font-family: 'Fredoka', ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: #fff; overflow-y: auto;
+}
+.chooser-word { display: flex; gap: 0; font-size: 1.6rem; font-weight: 700; line-height: 1; letter-spacing: 0.02em; margin-bottom: 6px; }
+.chooser-word span { color: #fff; -webkit-text-stroke: 2px var(--ink); paint-order: stroke fill; text-shadow: 0 3px 0 var(--ink); }
+.chooser-word .care { color: var(--mint); }
+.chooser-h { margin: 0 0 4px; font-size: 2rem; font-weight: 700; text-align: center; text-shadow: 0 3px 0 var(--ink); animation: chooser-in 0.4s var(--spring, ease-out) both; }
+.chooser-cards { display: grid; gap: 16px; width: min(100%, 360px); }
+.chooser-card {
+  display: flex; align-items: center; gap: 14px; width: 100%; min-height: 96px; padding: 14px 16px; text-align: left; cursor: pointer;
+  background: var(--paper); color: var(--ink); border: 3px solid var(--ink); border-radius: 22px; box-shadow: 0 6px 0 var(--ink);
+  font: inherit; transition: transform 0.12s, box-shadow 0.12s; animation: chooser-in 0.4s var(--spring, ease-out) both;
+}
+.chooser-card.money { animation-delay: 0.08s; }
+.chooser-card:active { transform: translateY(4px); box-shadow: 0 2px 0 var(--ink); }
+.chooser-emoji { flex: none; display: grid; place-items: center; width: 52px; height: 52px; border-radius: 16px; border: 3px solid var(--ink); font-size: 1.7rem; }
+.chooser-card.water .chooser-emoji { background: var(--aqua); }
+.chooser-card.money .chooser-emoji { background: #1fa883; }
+.chooser-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; line-height: 1.2; }
+.chooser-text b { font-weight: 700; font-size: 1.3rem; }
+.chooser-card.water b { color: #2437b8; }
+.chooser-card.money b { color: #0f6e56; }
+.chooser-text small { font-weight: 500; font-size: 0.9rem; color: #5b5588; }
+.chooser-note { margin: 6px 0 0; max-width: 300px; text-align: center; font-size: 0.85rem; font-weight: 500; color: #f4f7ff; opacity: 0.9; }
+@keyframes chooser-in { from { opacity: 0; transform: translateY(14px) scale(0.94); } }
+@media (prefers-reduced-motion: reduce) { .chooser-h, .chooser-card { animation: none; transition: none; } }

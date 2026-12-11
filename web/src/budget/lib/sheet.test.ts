@@ -1,0 +1,531 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { actions, budgetReducer, initialState } from './store';
+import { QUEUE_KEY, SYNC_KEY, SheetSync, callSheet, configProblem, moreLabel, opFromAction, readConfig, readQueue, statusLabel, validSyncUrl, type FetchFn, type KV, type SheetOp } from './sheet';
+import { STORAGE_KEY, type BudgetRecords, type Entry, type Fund } from './types';
+
+// Everything here uses a fake Sheet behind an injected fetch. Nothing reaches the network.
+
+const URL_OK = 'https://script.google.com/macros/s/ABC/exec';
+const KEY = 'secret';
+const CONF = { url: URL_OK, key: KEY };
+
+const e = (id: string, over: Partial<Entry> = {}): Entry => ({ id, date: '2026-12-01', amount: 10, category: 'Grocery', description: id, note: '', ...over });
+const f = (id: string, amount = 100): Fund => ({ id, description: id, amount });
+
+function memStorage(initial: Record<string, string> = {}, opts: { failWrites?: boolean } = {}): KV & { data: Map<string, string> } {
+  const data = new Map(Object.entries(initial));
+  return {
+    data,
+    getItem: (k) => data.get(k) ?? null,
+    setItem: (k, v) => { if (opts.failWrites) throw new Error('blocked'); data.set(k, String(v)); },
+    removeItem: (k) => { data.delete(k); },
+  };
+}
+
+/** A tiny Code.gs: same actions, same answers. */
+function fakeSheet(start: { entries?: unknown[]; funds?: unknown[] } = {}, key = KEY) {
+  let entries: any[] = [...(start.entries ?? [])];
+  let funds: any[] = [...(start.funds ?? [])];
+  const calls: any[] = [];
+  const inits: RequestInit[] = [];
+  const state = { down: false, httpStatus: 200, html: false, failNext: 0 };
+  const fetchFn: FetchFn = vi.fn(async (url: string, init: RequestInit) => {
+    inits.push(init);
+    const req = JSON.parse(String(init.body));
+    calls.push({ url, ...req });
+    if (state.down) throw new TypeError('Failed to fetch');
+    if (state.failNext > 0) { state.failNext--; throw new TypeError('Failed to fetch'); }
+    const reply = (body: unknown) => ({ ok: state.httpStatus === 200, status: state.httpStatus, json: async () => { if (state.html) throw new SyntaxError('<html>'); return body; } });
+    if (req.key !== key) return reply({ ok: false, error: 'Wrong secret key' });
+    const upsert = (list: any[], row: any) => { const i = list.findIndex((r) => r.id === row.id); if (i >= 0) list[i] = row; else list.push(row); };
+    switch (req.action) {
+      case 'list': break;
+      case 'put': upsert(entries, req.entry); break;
+      case 'del': entries = entries.filter((r) => r.id !== req.id); break;
+      case 'putFund': upsert(funds, req.fund); break;
+      case 'delFund': funds = funds.filter((r) => r.id !== req.id); break;
+      case 'replace': entries = [...(req.entries ?? [])]; funds = [...(req.funds ?? [])]; break;
+      default: return reply({ ok: false, error: 'Unknown action: ' + req.action });
+    }
+    return reply({ ok: true, entries, funds });
+  });
+  return { fetchFn, calls, inits, state, get entries() { return entries; }, get funds() { return funds; } };
+}
+
+function make(opts: { storage?: ReturnType<typeof memStorage>; sheet?: ReturnType<typeof fakeSheet>; local?: BudgetRecords; online?: boolean; sample?: boolean } = {}) {
+  const storage = opts.storage ?? memStorage();
+  const sheet = opts.sheet ?? fakeSheet();
+  const env = { online: opts.online ?? true, sample: opts.sample ?? false, local: opts.local ?? { entries: [], funds: [] } as BudgetRecords };
+  const applied: BudgetRecords[] = [];
+  const sync = new SheetSync({
+    storage,
+    fetch: sheet.fetchFn,
+    isOnline: () => env.online,
+    disabled: () => env.sample,
+    getRecords: () => env.local,
+    applyRecords: (r) => { env.local = r; applied.push(r); },
+  });
+  return { sync, storage, sheet, env, applied };
+}
+
+/** Connect without asking (device or Sheet is empty, or the choice is made). */
+async function connected(opts: Parameters<typeof make>[0] = {}) {
+  const m = make(opts);
+  m.storage.setItem(SYNC_KEY, JSON.stringify(CONF));
+  m.sync.reloadFromStorage();
+  return m;
+}
+
+afterEach(() => { vi.useRealTimers(); });
+
+describe('url and config rules', () => {
+  it('accepts only https Apps Script links without credentials or ports', () => {
+    expect(validSyncUrl(URL_OK)).toBe(true);
+    expect(validSyncUrl('https://script.googleusercontent.com/macros/echo?x=1')).toBe(true);
+    for (const bad of ['http://script.google.com/x', 'https://evil.example/script.google.com', 'https://user:pw@script.google.com/x', 'https://script.google.com:8443/x', 'script.google.com', '', 'https://script.google.com.evil.com/x'])
+      expect(validSyncUrl(bad)).toBe(false);
+  });
+  it('form messages match app.js', () => {
+    expect(configProblem({ url: 'nope', key: 'k' })).toBe('The link must be an HTTPS script.google.com or script.googleusercontent.com web app URL.');
+    expect(configProblem({ url: URL_OK, key: '' })).toBe('Enter your Sheet secret key.');
+    expect(configProblem(CONF)).toBeNull();
+  });
+  it('reads the saved connection and queue the way app.js does', () => {
+    expect(readConfig(memStorage())).toBeNull();
+    expect(readConfig(memStorage({ [SYNC_KEY]: '{"url":1,"key":"k"}' }))).toBeNull();
+    expect(readConfig(memStorage({ [SYNC_KEY]: 'not json' }))).toBeNull();
+    expect(readConfig(memStorage({ [SYNC_KEY]: JSON.stringify(CONF) }))).toEqual(CONF);
+    expect(readQueue(memStorage({ [QUEUE_KEY]: '{"a":1}' }))).toEqual([]);
+    expect(readQueue(memStorage({ [QUEUE_KEY]: '[{"action":"del","id":"x"},null,7]' }))).toEqual([{ action: 'del', id: 'x' }]);
+    expect(readQueue(null)).toEqual([]);
+  });
+});
+
+describe('request client', () => {
+  it('posts text/plain with the key and no cookies', async () => {
+    const sheet = fakeSheet({ entries: [e('a')] });
+    const out = await callSheet(sheet.fetchFn, { action: 'list' }, CONF);
+    expect(out.entries).toHaveLength(1);
+    expect(sheet.calls[0]).toEqual({ url: URL_OK, action: 'list', key: KEY });
+    const init = sheet.inits[0];
+    expect(init.method).toBe('POST');
+    expect(init.credentials).toBe('omit');
+    expect(init.headers).toEqual({ 'Content-Type': 'text/plain;charset=utf-8' });
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+  it('wrong key shows the Sheet message', async () => {
+    const sheet = fakeSheet();
+    await expect(callSheet(sheet.fetchFn, { action: 'list' }, { url: URL_OK, key: 'nope' })).rejects.toThrow('Wrong secret key');
+  });
+  it('wrong link: refuses to send', async () => {
+    const sheet = fakeSheet();
+    await expect(callSheet(sheet.fetchFn, { action: 'list' }, { url: 'https://example.com/exec', key: KEY })).rejects.toThrow('Use a valid HTTPS Google Apps Script web app link.');
+    await expect(callSheet(sheet.fetchFn, { action: 'list' }, null)).rejects.toThrow('Use a valid HTTPS Google Apps Script web app link.');
+    expect(sheet.fetchFn).not.toHaveBeenCalled();
+  });
+  it('HTTP errors, non-JSON pages, ok:false and missing lists', async () => {
+    const s1 = fakeSheet(); s1.state.httpStatus = 404;
+    await expect(callSheet(s1.fetchFn, { action: 'list' }, CONF)).rejects.toThrow('The Sheet returned HTTP 404. Check your deployment.');
+    const s2 = fakeSheet(); s2.state.html = true;
+    await expect(callSheet(s2.fetchFn, { action: 'list' }, CONF)).rejects.toThrow('That link did not return tracker data. Check your Apps Script deployment and access settings.');
+    const noMessage: FetchFn = async () => ({ ok: true, status: 200, json: async () => ({ ok: false }) });
+    await expect(callSheet(noMessage, { action: 'list' }, CONF)).rejects.toThrow('The Sheet could not complete this request.');
+    const noList: FetchFn = async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    await expect(callSheet(noList, { action: 'list' }, CONF)).rejects.toThrow('The Sheet response is missing its expenses list.');
+    const nul: FetchFn = async () => ({ ok: true, status: 200, json: async () => null });
+    await expect(callSheet(nul, { action: 'list' }, CONF)).rejects.toThrow('The Sheet could not complete this request.');
+  });
+  it('times out after 20 seconds', async () => {
+    vi.useFakeTimers();
+    const hang: FetchFn = (_u, init) => new Promise((_res, rej) => {
+      init.signal!.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    });
+    const p = callSheet(hang, { action: 'list' }, CONF);
+    const check = expect(p).rejects.toThrow('The connection timed out. Your local changes are still here.');
+    await vi.advanceTimersByTimeAsync(19999);
+    await vi.advanceTimersByTimeAsync(1);
+    await check;
+  });
+  it('network failure passes the browser message through', async () => {
+    const sheet = fakeSheet(); sheet.state.down = true;
+    await expect(callSheet(sheet.fetchFn, { action: 'list' }, CONF)).rejects.toThrow('Failed to fetch');
+  });
+});
+
+describe('actions to requests', () => {
+  it('maps record actions and ignores device-only ones', () => {
+    const entry = e('a');
+    const fund = f('x');
+    expect(opFromAction(actions.putEntry(entry))).toEqual({ action: 'put', entry });
+    expect(opFromAction(actions.delEntry('a'))).toEqual({ action: 'del', id: 'a' });
+    expect(opFromAction(actions.putFund(fund))).toEqual({ action: 'putFund', fund });
+    expect(opFromAction(actions.delFund('x'))).toEqual({ action: 'delFund', id: 'x' });
+    expect(opFromAction(actions.replaceAll({ entries: [entry], funds: [fund] }))).toEqual({ action: 'replace', entries: [entry], funds: [fund] });
+    expect(opFromAction(actions.reset())).toEqual({ action: 'replace', entries: [], funds: [] });
+    expect(opFromAction(actions.setPrefs({ hideAmounts: true, defaultBudget: 500 }))).toBeNull();
+    expect(opFromAction(actions.putQr({ label: 'x', note: '', image: 'data:' }))).toBeNull();
+    expect(opFromAction(actions.delQr('q'))).toBeNull();
+  });
+});
+
+describe('queue and flush', () => {
+  it('queues put / del / putFund / delFund, sends them in order, empties the queue and takes the Sheet copy', async () => {
+    const m = await connected({ sheet: fakeSheet({ entries: [e('old')] }) });
+    const a = e('a'), fd = f('fund1');
+    m.env.online = false;
+    m.sync.queueAction(actions.putEntry(a));
+    m.sync.queueAction(actions.putFund(fd));
+    m.sync.queueAction(actions.delEntry('old'));
+    m.sync.queueAction(actions.delFund('nothing'));
+    await m.sync.flush();
+    expect(m.sheet.calls).toHaveLength(0);
+    expect(m.sync.getSnapshot().status).toMatchObject({ text: '4 changes waiting', kind: 'warn' });
+    expect(JSON.parse(m.storage.getItem(QUEUE_KEY)!)).toHaveLength(4);
+
+    m.env.online = true;
+    await m.sync.flush();
+    expect(m.sheet.calls.map((c) => c.action)).toEqual(['put', 'putFund', 'del', 'delFund']);
+    expect(m.sheet.calls.every((c) => c.key === KEY && c.url === URL_OK)).toBe(true);
+    expect(m.sync.waiting).toBe(0);
+    expect(JSON.parse(m.storage.getItem(QUEUE_KEY)!)).toEqual([]);
+    expect(m.sync.getSnapshot().status).toMatchObject({ text: 'Synced with Sheets', kind: 'ok' });
+    expect(m.env.local).toEqual({ entries: [a], funds: [fd] }); // local now equals the Sheet
+  });
+
+  it('works through the real reducer: actions are queued as the app dispatches them', async () => {
+    const m = await connected();
+    let s = initialState();
+    for (const a of [actions.putEntry({ date: '2026-12-02', amount: 5, category: 'Food', description: 'x', note: '' }), actions.setPrefs({ hideAmounts: true })]) {
+      s = budgetReducer(s, a);
+      m.sync.queueAction(a);
+    }
+    await vi.waitFor(() => expect(m.sync.waiting).toBe(0));
+    expect(m.sheet.calls.map((c) => c.action)).toEqual(['put']);
+    expect(m.sheet.entries[0]).toEqual(s.data.entries[0]);
+  });
+
+  it('a failure keeps the queue and the next flush resumes at the failed request', async () => {
+    const m = await connected();
+    m.sheet.state.down = true;
+    m.sync.queueAction(actions.putEntry(e('a')));
+    m.sync.queueAction(actions.putEntry(e('b')));
+    await vi.waitFor(() => expect(m.sync.getSnapshot().syncing).toBe(false));
+    expect(m.sync.waiting).toBe(2);
+    expect(m.sync.getSnapshot().status).toEqual({ text: '2 changes waiting', kind: 'warn', detail: 'Failed to fetch' });
+    expect(JSON.parse(m.storage.getItem(QUEUE_KEY)!)).toHaveLength(2);
+    expect(m.applied).toHaveLength(0); // nothing replaced locally
+
+    m.sheet.state.down = false;
+    m.sheet.calls.length = 0;
+    await m.sync.flush();
+    expect(m.sheet.calls.map((c) => (c.entry as Entry).id)).toEqual(['a', 'b']);
+    expect(m.sync.waiting).toBe(0);
+  });
+
+  it('stops at the first failure: later changes wait behind it, and a single waiting change is singular', async () => {
+    const m = await connected();
+    m.env.online = false;
+    m.sync.queueAction(actions.putEntry(e('a')));
+    await m.sync.flush();
+    expect(m.sync.getSnapshot().status.text).toBe('1 change waiting');
+    m.env.online = true;
+    m.sheet.state.failNext = 1;
+    await m.sync.flush();
+    expect(m.sync.getSnapshot().status).toMatchObject({ text: '1 change waiting', kind: 'warn' });
+    expect(m.sheet.calls).toHaveLength(1);
+  });
+
+  it('an empty queue and no Sheet reply: "Sheet not reachable"', async () => {
+    const m = await connected();
+    m.sheet.state.down = true;
+    await m.sync.flush();
+    expect(m.sync.getSnapshot().status).toEqual({ text: 'Sheet not reachable', kind: 'warn', detail: 'Failed to fetch' });
+  });
+
+  it('wrong key on a saved connection is reported and nothing is lost', async () => {
+    const m = make({ storage: memStorage({ [SYNC_KEY]: JSON.stringify({ url: URL_OK, key: 'old-key' }), [QUEUE_KEY]: JSON.stringify([{ action: 'del', id: 'z' }]) }) });
+    await m.sync.flush();
+    expect(m.sync.getSnapshot().status).toEqual({ text: '1 change waiting', kind: 'warn', detail: 'Wrong secret key' });
+    expect(m.sync.waiting).toBe(1);
+  });
+
+  it('with nothing waiting, flush pulls: the Sheet replaces local expenses and funds', async () => {
+    const m = await connected({ sheet: fakeSheet({ entries: [e('s1'), e('s2')], funds: [f('g')] }), local: { entries: [e('mine')], funds: [] } });
+    await m.sync.flush();
+    expect(m.sheet.calls.map((c) => c.action)).toEqual(['list']);
+    expect(m.env.local.entries.map((x) => x.id)).toEqual(['s1', 's2']);
+    expect(m.env.local.funds.map((x) => x.id)).toEqual(['g']);
+  });
+
+  it('offline with nothing waiting says so, and never sends', async () => {
+    const m = await connected({ online: false });
+    await m.sync.flush();
+    expect(m.sync.getSnapshot().status).toEqual({ text: 'Offline · saved locally', kind: 'warn', detail: '' });
+    m.sync.wentOffline();
+    expect(m.sheet.fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('the offline queue survives a reload and is sent when back online', async () => {
+    const storage = memStorage({ [SYNC_KEY]: JSON.stringify(CONF) });
+    const first = make({ storage, online: false });
+    first.sync.queueAction(actions.putEntry(e('a')));
+    first.sync.queueAction(actions.putFund(f('g')));
+    first.sync.queueAction(actions.delEntry('b'));
+    await first.sync.flush();
+    // "Reload": a new engine on the same storage.
+    const second = make({ storage, sheet: first.sheet });
+    expect(second.sync.waiting).toBe(3);
+    expect(second.sync.connection).toEqual(CONF);
+    expect(second.sync.getSnapshot().status.text).toBe('Connection ready');
+    await second.sync.flush();
+    expect(first.sheet.calls.map((c) => c.action)).toEqual(['put', 'putFund', 'del']);
+    expect(second.sync.waiting).toBe(0);
+    expect(JSON.parse(storage.getItem(QUEUE_KEY)!)).toEqual([]);
+  });
+
+  it('a replace clears everything waiting before it', async () => {
+    const m = await connected({ online: false });
+    m.sync.queueAction(actions.putEntry(e('a')));
+    m.sync.queueAction(actions.delEntry('b'));
+    m.sync.queueAction(actions.replaceAll({ entries: [e('c')], funds: [] }));
+    m.sync.queueAction(actions.putEntry(e('d')));
+    const q = JSON.parse(m.storage.getItem(QUEUE_KEY)!) as SheetOp[];
+    expect(q.map((o) => o.action)).toEqual(['replace', 'put']);
+    m.env.online = true;
+    await m.sync.flush();
+    expect(m.sheet.entries.map((x) => x.id)).toEqual(['c', 'd']);
+  });
+
+  it('a change made while a send is in flight is sent in the same run, before the pull is applied', async () => {
+    const m = await connected();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const inner = m.sheet.fetchFn;
+    let n = 0;
+    (m.sync as any).o.fetch = async (u: string, i: RequestInit) => { if (n++ === 0) await gate; return inner(u, i); };
+    m.sync.queueAction(actions.putEntry(e('a')));
+    m.sync.queueAction(actions.putEntry(e('b'))); // queued while the first is on its way
+    release();
+    await vi.waitFor(() => expect(m.sync.getSnapshot().status.text).toBe('Synced with Sheets'));
+    expect(m.sheet.entries.map((x) => x.id)).toEqual(['a', 'b']);
+    expect(m.applied).toHaveLength(1);
+    expect(m.applied[0].entries.map((x) => x.id)).toEqual(['a', 'b']);
+  });
+
+  it('skipped Sheet rows are reported (and dropped locally), with detail for the hover', async () => {
+    const m = await connected({
+      sheet: fakeSheet({
+        entries: [e('ok'), { id: 'bad1', date: 'someday', amount: 4 }, { id: 'bad2', date: '2026-12-03', amount: 'x' }],
+        funds: [f('g'), { id: 'badfund', description: 'x', amount: '' }],
+      }),
+    });
+    await m.sync.flush();
+    const st = m.sync.getSnapshot().status;
+    expect(st.text).toBe('Synced · 3 rows skipped');
+    expect(st.kind).toBe('warn');
+    expect(st.detail).toBe('Row 2: invalid date "someday"; Row 3: invalid amount; Fund 2: invalid amount');
+    expect(m.env.local.entries.map((x) => x.id)).toEqual(['ok']);
+    // one skipped row: singular
+    const one = await connected({ sheet: fakeSheet({ entries: [{ id: 'q', date: '', amount: 1 }] }) });
+    await one.sync.flush();
+    expect(one.sync.getSnapshot().status.text).toBe('Synced · 1 row skipped');
+  });
+
+  it('if the connection changes mid-send, the old run stops and the new connection syncs', async () => {
+    const m = await connected();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const inner = m.sheet.fetchFn;
+    let n = 0;
+    (m.sync as any).o.fetch = async (u: string, i: RequestInit) => { if (n++ === 0) await gate; return inner(u, i); };
+    m.sync.queueAction(actions.putEntry(e('a')));
+    m.storage.setItem(SYNC_KEY, JSON.stringify({ url: 'https://script.google.com/macros/s/OTHER/exec', key: KEY }));
+    m.sync.reloadFromStorage(); // another tab connected a different Sheet
+    release();
+    await vi.waitFor(() => expect(m.sync.getSnapshot().status.text).toBe('Synced with Sheets'));
+    expect(m.sheet.calls.some((c) => c.url.endsWith('/OTHER/exec'))).toBe(true);
+  });
+
+  it('persisting the queue can fail: changes still go to the Sheet', async () => {
+    const storage = memStorage({ [SYNC_KEY]: JSON.stringify(CONF) }, { failWrites: true });
+    const m = make({ storage });
+    m.sync.queueAction(actions.putEntry(e('a')));
+    await vi.waitFor(() => expect(m.sheet.calls).toHaveLength(1));
+    await vi.waitFor(() => expect(m.sync.getSnapshot().syncing).toBe(false));
+    expect(m.sheet.entries).toHaveLength(1);
+  });
+
+  it('blocked storage on read starts disconnected and empty', () => {
+    const broken: KV = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); }, removeItem: () => { throw new Error('blocked'); } };
+    const sync = new SheetSync({ storage: broken, fetch: fakeSheet().fetchFn, isOnline: () => true, disabled: () => false, getRecords: () => ({ entries: [], funds: [] }), applyRecords: () => {} });
+    expect(sync.connection).toBeNull();
+    expect(sync.waiting).toBe(0);
+    expect(sync.disconnect()).toBe('Could not update browser storage.');
+  });
+});
+
+describe('sample mode and not connected', () => {
+  it('sample mode never queues or sends', async () => {
+    const m = await connected({ sample: true });
+    m.sync.queueAction(actions.putEntry(e('a')));
+    m.sync.queueAction(actions.reset());
+    await m.sync.flush();
+    expect(m.sync.waiting).toBe(0);
+    expect(m.storage.getItem(QUEUE_KEY)).toBeNull();
+    expect(m.sheet.fetchFn).not.toHaveBeenCalled();
+    expect(statusLabel(m.sync.getSnapshot(), true)).toBe('Sample playground');
+    expect(moreLabel(m.sync.getSnapshot(), true)).toBe('Switch to your tracker before connecting.');
+  });
+  it('not connected: nothing is queued or sent, and the line says it is saved here', async () => {
+    const m = make();
+    m.sync.queueAction(actions.putEntry(e('a')));
+    await m.sync.flush();
+    expect(m.sync.waiting).toBe(0);
+    expect(m.sheet.fetchFn).not.toHaveBeenCalled();
+    expect(statusLabel(m.sync.getSnapshot(), false)).toBe('Saved on this device');
+    expect(moreLabel(m.sync.getSnapshot(), false)).toBe('Optional. Keep your devices in step.');
+  });
+});
+
+describe('connect', () => {
+  it('rejects a bad link or empty key before any request', async () => {
+    const m = make();
+    expect(await m.sync.inspect({ url: 'http://x', key: 'k' })).toMatchObject({ kind: 'error', message: expect.stringContaining('HTTPS script.google.com') });
+    expect(await m.sync.inspect({ url: URL_OK, key: '  ' })).toEqual({ kind: 'error', message: 'Enter your Sheet secret key.' });
+    expect(m.sheet.fetchFn).not.toHaveBeenCalled();
+  });
+  it('wrong key / unreachable Sheet: "Could not connect: ..." and nothing saved', async () => {
+    const m = make({ local: { entries: [e('a')], funds: [] } });
+    expect(await m.sync.inspect({ url: URL_OK, key: 'wrong' })).toEqual({ kind: 'error', message: 'Could not connect: Wrong secret key' });
+    m.sheet.state.down = true;
+    expect(await m.sync.inspect(CONF)).toEqual({ kind: 'error', message: 'Could not connect: Failed to fetch' });
+    expect(m.storage.getItem(SYNC_KEY)).toBeNull();
+    expect(m.sync.connection).toBeNull();
+  });
+  it('empty Sheet and data on this device: uploads it with replace', async () => {
+    const local = { entries: [e('a'), e('b')], funds: [f('g')] };
+    const m = make({ local });
+    const check = await m.sync.inspect({ url: ` ${URL_OK} `, key: ` ${KEY} ` }); // trimmed like app.js
+    expect(check).toMatchObject({ kind: 'ready', keep: 'browser' });
+    if (check.kind !== 'ready') throw new Error();
+    expect(m.sync.finishConnect(check.conf, check.keep, check.remote)).toBeNull();
+    await vi.waitFor(() => expect(m.sync.getSnapshot().status.text).toBe('Synced with Sheets'));
+    expect(m.sheet.calls.map((c) => c.action)).toEqual(['list', 'replace', ]);
+    expect(m.sheet.entries).toEqual(local.entries);
+    expect(m.sheet.funds).toEqual(local.funds);
+    expect(JSON.parse(m.storage.getItem(SYNC_KEY)!)).toEqual(CONF);
+    expect(m.sync.waiting).toBe(0);
+  });
+  it('empty device and data in the Sheet: pulls it, with no write to the Sheet', async () => {
+    const m = make({ sheet: fakeSheet({ entries: [e('s1')], funds: [f('g')] }) });
+    const check = await m.sync.inspect(CONF);
+    expect(check).toMatchObject({ kind: 'ready', keep: 'sheet' });
+    if (check.kind !== 'ready') throw new Error();
+    expect(m.sync.finishConnect(check.conf, check.keep, check.remote)).toBeNull();
+    expect(m.env.local).toEqual({ entries: [e('s1')], funds: [f('g')] });
+    expect(m.sheet.calls.map((c) => c.action)).toEqual(['list']);
+    expect(m.sync.getSnapshot().status.text).toBe('Synced with Sheets');
+    expect(m.sync.connection).toEqual(CONF);
+  });
+  it('both empty: connects and uploads an empty replace (as app.js)', async () => {
+    const m = make();
+    const check = await m.sync.inspect(CONF);
+    if (check.kind !== 'ready') throw new Error();
+    expect(check.keep).toBe('browser');
+    m.sync.finishConnect(check.conf, check.keep);
+    await vi.waitFor(() => expect(m.sheet.calls.map((c) => c.action)).toEqual(['list', 'replace']));
+  });
+  it('both have data: asks, with the counts, and changes nothing until chosen', async () => {
+    const m = make({ sheet: fakeSheet({ entries: [e('s1'), e('s2')], funds: [] }), local: { entries: [e('a')], funds: [f('g'), f('h')] } });
+    const check = await m.sync.inspect(CONF);
+    expect(check).toMatchObject({ kind: 'choice', sheet: { entries: 2, funds: 0 }, device: { entries: 1, funds: 2 } });
+    if (check.kind !== 'choice') throw new Error();
+    expect(check.text).toBe('Your Sheet has 2 expenses and 0 funds; this browser has 1 expenses and 2 funds. Choose one complete copy for both. The other copy will be replaced. Download a backup first if needed.');
+    expect(m.sync.connection).toBeNull();
+    expect(m.storage.getItem(SYNC_KEY)).toBeNull();
+    expect(m.sheet.calls.map((c) => c.action)).toEqual(['list']);
+    expect(m.applied).toHaveLength(0);
+
+    // choose the Sheet copy
+    expect(m.sync.finishConnect(check.conf, 'sheet', check.remote)).toBeNull();
+    expect(m.env.local.entries.map((x) => x.id)).toEqual(['s1', 's2']);
+    expect(m.env.local.funds).toEqual([]);
+  });
+  it('both have data, keep this device: the Sheet is replaced by it', async () => {
+    const local = { entries: [e('a')], funds: [f('g')] };
+    const m = make({ sheet: fakeSheet({ entries: [e('s1'), e('s2')] }), local });
+    const check = await m.sync.inspect(CONF);
+    if (check.kind !== 'choice') throw new Error();
+    m.sync.finishConnect(check.conf, 'browser');
+    await vi.waitFor(() => expect(m.sync.getSnapshot().status.text).toBe('Synced with Sheets'));
+    expect(m.sheet.entries).toEqual(local.entries);
+    expect(m.sheet.funds).toEqual(local.funds);
+    expect(m.sheet.calls.map((c) => c.action)).toEqual(['list', 'replace']);
+  });
+  it('connect drops any old queue, and can fail to save the connection without changing anything', async () => {
+    const m = make({ storage: memStorage({ [QUEUE_KEY]: JSON.stringify([{ action: 'del', id: 'old' }]) }, { failWrites: true }), sheet: fakeSheet({ entries: [e('s1')] }) });
+    const check = await m.sync.inspect(CONF);
+    if (check.kind !== 'ready') throw new Error();
+    expect(m.sync.finishConnect(check.conf, check.keep, check.remote)).toBe('Could not save this connection: blocked');
+    expect(m.sync.connection).toBeNull();
+    expect(m.applied).toHaveLength(0);
+  });
+  it('the Sheet copy keeps skipped-row reporting', async () => {
+    const m = make({ sheet: fakeSheet({ entries: [e('s1'), { id: 'x', date: 'bad', amount: 1 }] }) });
+    const check = await m.sync.inspect(CONF);
+    if (check.kind !== 'ready') throw new Error();
+    m.sync.finishConnect(check.conf, check.keep, check.remote);
+    expect(m.sync.getSnapshot().status).toMatchObject({ text: 'Synced · 1 row skipped', kind: 'warn' });
+  });
+});
+
+describe('disconnect', () => {
+  it('clears the connection and the queue but keeps the records, and stops syncing', async () => {
+    const local = { entries: [e('a')], funds: [f('g')] };
+    const m = await connected({ local, online: false });
+    m.storage.setItem(STORAGE_KEY, JSON.stringify(local));
+    m.sync.queueAction(actions.putEntry(e('z')));
+    expect(m.sync.waiting).toBe(1);
+    expect(m.sync.disconnect()).toBeNull();
+    expect(m.storage.getItem(SYNC_KEY)).toBeNull();
+    expect(m.storage.getItem(QUEUE_KEY)).toBeNull();
+    expect(m.storage.getItem(STORAGE_KEY)).not.toBeNull(); // records untouched
+    expect(m.env.local).toEqual(local);
+    expect(m.sync.connection).toBeNull();
+    expect(m.sync.getSnapshot()).toMatchObject({ connected: false, waiting: 0, status: { text: 'Saved on this device', kind: 'local' } });
+    m.env.online = true;
+    m.sync.queueAction(actions.putEntry(e('after')));
+    await m.sync.flush();
+    expect(m.sheet.fetchFn).not.toHaveBeenCalled();
+  });
+  it('a send in flight when disconnecting does not touch the device afterwards', async () => {
+    const m = await connected();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const inner = m.sheet.fetchFn;
+    (m.sync as any).o.fetch = async (u: string, i: RequestInit) => { await gate; return inner(u, i); };
+    m.sync.queueAction(actions.putEntry(e('a')));
+    m.sync.disconnect();
+    release();
+    await vi.waitFor(() => expect(m.sync.getSnapshot().syncing).toBe(false));
+    expect(m.applied).toHaveLength(0);
+    expect(m.sync.getSnapshot().status.text).toBe('Saved on this device');
+  });
+});
+
+describe('listeners', () => {
+  it('notifies subscribers and gives stable snapshots until something changes', async () => {
+    const m = await connected({ online: false });
+    const seen = vi.fn();
+    const off = m.sync.subscribe(seen);
+    const s1 = m.sync.getSnapshot();
+    expect(m.sync.getSnapshot()).toBe(s1);
+    m.sync.queueAction(actions.putEntry(e('a')));
+    expect(seen).toHaveBeenCalled();
+    expect(m.sync.getSnapshot()).not.toBe(s1);
+    off();
+    seen.mockClear();
+    m.sync.wentOffline();
+    expect(seen).not.toHaveBeenCalled();
+  });
+});

@@ -4,17 +4,39 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
     <meta name="theme-color" content="#3346d3" />
-    <meta name="description" content="KakiMizu — Mizu, a friendly sea-dragon who helps you drink enough water." />
+    <meta name="description" content="KakiHome — drink enough water with Mizu, a friendly sea-dragon, and keep track of your money." />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="KakiMizu" />
+    <meta name="apple-mobile-web-app-title" content="KakiHome" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=2" />
-    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=2" />
-    <title>KakiMizu · Water Buddy</title>
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=3" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=3" />
+    <title>KakiHome</title>
+    <style>
+      /* Splash: painted before any JS. main.tsx fades it out once React has mounted. */
+      #splash { position: fixed; inset: 0; z-index: 9999; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 0 24px; text-align: center;
+        background: radial-gradient(rgba(255, 255, 255, 0.07) 1.5px, transparent 1.6px) 0 0 / 22px 22px, linear-gradient(135deg, #3346d3 0%, #0f6e56 100%) #3346d3;
+        font-family: 'Fredoka', ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; transition: opacity 0.25s ease-out; }
+      #splash.out { opacity: 0; pointer-events: none; }
+      #splash .sp-word { margin: 0; display: flex; font-size: 3.2rem; font-weight: 700; line-height: 1; letter-spacing: 0.02em; animation: sp-pop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+      #splash .sp-word span { display: inline-block; color: #fff; -webkit-text-stroke: 3px #1b1653; paint-order: stroke fill; text-shadow: 0 6px 0 #1b1653; }
+      #splash .sp-word .care { color: #5ef2c2; }
+      #splash .sp-sub { margin: 0; color: #f4f7ff; font-size: 1rem; font-weight: 500; animation: sp-sub 0.4s ease-out 0.2s both; }
+      @keyframes sp-pop { from { opacity: 0; transform: scale(0.6); } }
+      @keyframes sp-sub { from { opacity: 0; } }
+      @media (prefers-reduced-motion: reduce) { #splash, #splash .sp-word, #splash .sp-sub { animation: none; transition: none; } }
+    </style>
   </head>
   <body>
+    <div id="splash" aria-hidden="true">
+      <div class="sp-word"><span>K</span><span>a</span><span>k</span><span>i</span><span class="care">H</span><span class="care">o</span><span class="care">m</span><span class="care">e</span></div>
+      <p class="sp-sub">Water and money, looked after.</p>
+    </div>
+    <script>
+      // Safety net: never leave the splash up more than 2.5s, even if the app stalls.
+      setTimeout(function () { var s = document.getElementById('splash'); if (s) s.remove(); }, 2500);
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

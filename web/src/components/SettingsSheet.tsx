@@ -281,7 +281,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
           </div>
           {needsInstall && (
             <p className="set-foot">
-              📲 On iPhone, reminders only work after you install KakiMizu: tap <b>Share</b> → <b>Add to Home Screen</b>, then open it from your Home Screen.
+              📲 On iPhone, reminders only work after you install KakiHome: tap <b>Share</b> → <b>Add to Home Screen</b>, then open it from your Home Screen.
             </p>
           )}
           {msg && <p className="set-foot">{msg}</p>}

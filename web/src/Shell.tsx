@@ -1,0 +1,97 @@
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import App from './App';
+import HomeChooser from './components/HomeChooser';
+import { activeHome, isFirstRun, setLast, useHome, type HomeName } from './lib/home';
+import { dayKey, inUnit, parseState, readSaved, totalFor, unitLabel } from './lib/store';
+
+// KakiBudget is its own chunk: the water screen's bundle does not grow.
+const BudgetHome = lazy(() => import('./budget/BudgetHome'));
+
+const BUDGET_THEME = '#0f6e56';
+
+/** "1,250 / 2,000 ml" for the title menu while the budget home is showing. */
+function waterSummary(): string {
+  try {
+    const st = parseState(readSaved());
+    if (!st) return '';
+    const s = st.settings;
+    const goal = inUnit(s.goal, s);
+    return `${inUnit(totalFor(st, dayKey()), s).toLocaleString()} / ${goal.toLocaleString()} ${unitLabel(goal, s)}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Picks which home is on screen. Only one is mounted at a time: the water App unmounts while on budget (phone stays
+ * cool) and loads its state fresh from storage when it comes back. Its celebration code compares against the XP it
+ * had at mount, so coming back replays nothing.
+ */
+export default function Shell() {
+  const home = useHome();
+  const view: HomeName = activeHome(home);
+  const [swapped, setSwapped] = useState(false);
+  // Decided once, at startup, before App can write `mizu.v1`. A pay deep link skips the chooser.
+  const [firstRun, setFirstRun] = useState(() => isFirstRun() && !/^#\/?(budget\/)?pay$/.test(location.hash));
+  const [budgetSummary, setBudgetSummary] = useState('');
+
+  // Page colours: a green page and status bar on the budget home, restored on water.
+  useEffect(() => {
+    const root = document.documentElement;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (view === 'budget') {
+      root.dataset.home = 'budget';
+      if (meta) {
+        meta.dataset.water ??= meta.content;
+        meta.content = BUDGET_THEME;
+      }
+    } else {
+      delete root.dataset.home;
+      if (meta?.dataset.water) meta.content = meta.dataset.water;
+    }
+  }, [view]);
+
+  // The water title menu shows this month's spending. Read through a small module so the budget code stays out of the water bundle.
+  useEffect(() => {
+    if (view !== 'mizu') return;
+    let alive = true;
+    void import('./budget/summary').then((m) => alive && setBudgetSummary(m.budgetSummary()));
+    return () => {
+      alive = false;
+    };
+  }, [view]);
+
+  // `#budget/pay` (or the old KakiBudget `#pay`): open the budget home. It opens the Pay sheet itself.
+  useEffect(() => {
+    const onHash = () => {
+      if (/^#\/?(budget\/)?pay$/.test(location.hash)) setLast('budget');
+    };
+    onHash();
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  const pick = useCallback((h: HomeName) => {
+    setSwapped(true);
+    setLast(h);
+  }, []);
+
+  if (firstRun) {
+    return (
+      <HomeChooser
+        onPick={(h) => {
+          pick(h);
+          setFirstRun(false);
+        }}
+      />
+    );
+  }
+  if (view === 'budget') {
+    return (
+      <Suspense fallback={<div className="home-boot" />}>
+        <BudgetHome onPick={pick} swapped={swapped} waterSummary={waterSummary()} />
+      </Suspense>
+    );
+  }
+  return <App titleMenu={{ budgetSummary, onPick: pick, swapped }} />;
+}

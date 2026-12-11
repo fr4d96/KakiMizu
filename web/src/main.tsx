@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import App from './App';
+import Shell from './Shell';
 // Fredoka for the whole app, bundled so it works offline. It tops out at 700, which also serves the 800/900 the CSS asks for.
 import '@fontsource/fredoka/latin-500.css';
 import '@fontsource/fredoka/latin-600.css';
@@ -27,8 +27,24 @@ window.addEventListener('orientationchange', () => setTimeout(setAppHeight, 300)
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <Shell />
   </StrictMode>,
 );
 
 registerServiceWorker();
+
+// Splash (inline in index.html): once React has painted, hold it to ~700ms from page start, then fade it and remove it.
+// index.html also has a 2.5s fallback timer in case this never runs.
+function dismissSplash() {
+  const el = document.getElementById('splash');
+  if (!el) return;
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const wait = Math.max(0, 700 - performance.now());
+  setTimeout(() => {
+    if (reduced) return el.remove();
+    el.classList.add('out');
+    el.addEventListener('transitionend', () => el.remove(), { once: true });
+    setTimeout(() => el.remove(), 400);
+  }, wait);
+}
+requestAnimationFrame(() => requestAnimationFrame(dismissSplash));

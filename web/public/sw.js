@@ -1,6 +1,6 @@
 /* Mizu service worker: offline app shell + Web Push reminders. */
-const CACHE = 'mizu-v3'; // v3: drop icons cached as HTML while public/ files were unreadable on the box
-const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png?v=2', '/icons/apple-touch-icon.png?v=2'];
+const CACHE = 'mizu-v5'; // v5: KakiHome 2.0.0 (new index.html with the splash). v4: drop Vite dev-server modules (/src, /@vite …) that older workers cached on localhost
+const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png?v=3', '/icons/apple-touch-icon.png?v=3'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -18,6 +18,11 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
+  // Vite dev-server files (source modules, its client, pre-bundled deps, the device frame) change on every edit and
+  // never exist in a build. Leave them to the network, or a worker left over from a build on the same localhost port
+  // serves stale modules and the app can't even start to unregister it (reminders.ts does that in dev).
+  if (/^\/(src|@vite|@id|@fs|@react-refresh|node_modules|dev)\//.test(url.pathname) || url.pathname === '/@react-refresh') return;
+  if (url.searchParams.has('import') || url.searchParams.has('t')) return; // Vite-rewritten files, e.g. /package.json?import
 
   // Pages: network first so updates show up, cache as fallback when offline.
   if (req.mode === 'navigate') {
@@ -61,8 +66,8 @@ self.addEventListener('push', (e) => {
   e.waitUntil(
     self.registration.showNotification(title, {
       body: data.body || 'Time for a sip!',
-      icon: '/icons/icon-192.png?v=2',
-      badge: '/icons/icon-192.png?v=2',
+      icon: '/icons/icon-192.png?v=3',
+      badge: '/icons/icon-192.png?v=3',
       tag: data.tag || 'mizu-reminder',
       renotify: true,
       data: { url: data.url || '/' },

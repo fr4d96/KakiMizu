@@ -61,13 +61,13 @@ type Step = { icon: string; title: string; body: string; install?: InstallMode; 
 /** Last step, tailored to what this browser can do. None where installing isn't possible (e.g. Firefox). */
 function installStep(mode: InstallMode | null, name: string): Step[] {
   if (mode === 'native')
-    return [{ icon: '📲', title: 'Add to Home Screen', body: `One tap and KakiMizu opens full screen like an app, works offline, and ${name} can remind you to drink.`, install: mode }];
+    return [{ icon: '📲', title: 'Add to Home Screen', body: `One tap and KakiHome opens full screen like an app, works offline, and ${name} can remind you to drink.`, install: mode }];
   if (mode === 'android')
     return [{ icon: '📲', title: 'Add to Home Screen', body: 'Open full screen like an app, work offline, and get drink reminders. Three quick taps:', install: mode }];
   if (mode === 'ios')
     return [{ icon: '📲', title: 'Add to Home Screen', body: 'Open full screen like an app, work offline, and get drink reminders. iPhone needs three quick taps:', install: mode }];
   if (mode === 'mac-safari')
-    return [{ icon: '📲', title: 'Add to your Dock', body: 'Open KakiMizu like an app, right from your Dock:', install: mode }];
+    return [{ icon: '📲', title: 'Add to your Dock', body: 'Open KakiHome like an app, right from your Dock:', install: mode }];
   return [];
 }
 
@@ -181,7 +181,7 @@ export function Walkthrough({ open, onClose, settings, onChange }: Props) {
           )}
           {step.install === 'native' ? (
             <button className="primary" onClick={install} disabled={busy}>
-              Install KakiMizu
+              Install KakiHome
             </button>
           ) : (
             <button className="primary" onClick={() => (last ? finish() : setI(i + 1))}>

@@ -1,6 +1,6 @@
-# KakiMizu · Water Buddy
+# KakiHome
 
-KakiMizu is a water-tracking PWA with an original mascot: **Mizu**, a sea-dragon hatchling who floats higher, glows and celebrates as you drink.
+KakiHome is one app with two homes: **KakiMizu** for water and **KakiBudget** for money. Tap the title to switch. KakiMizu is a water-tracking PWA with an original mascot: **Mizu**, a sea-dragon hatchling who floats higher, glows and celebrates as you drink.
 
 - **Frontend:** React + TypeScript + Vite (`web/`). It's an installable PWA with offline support.
 - **Backend:** Rust (axum) (`server/`). It serves the app and sends **Web Push** reminders using VAPID.
@@ -41,7 +41,7 @@ Water history stays on the phone (localStorage). The server only knows today's t
 
 The generic instructions below are for any other server.
 
-> Push notifications and service workers **require HTTPS**. Put KakiMizu behind your existing reverse proxy (Caddy, nginx or Traefik) on a real domain, e.g. `mizu.kakihub.com`.
+> Push notifications and service workers **require HTTPS**. Put KakiHome behind your existing reverse proxy (Caddy, nginx or Traefik) on a real domain, e.g. `mizu.kakihub.com`.
 
 ### Option A: Docker (easiest)
 
@@ -110,7 +110,7 @@ If you want the app under a sub-path such as `kakihub.com/mizu`, that needs extr
 
 1. Open `https://mizu.kakihub.com` in **Safari**.
 2. Tap **Share → Add to Home Screen**.
-3. Open KakiMizu **from the Home Screen icon**. iOS only allows push for installed web apps, on iOS 16.4 or later.
+3. Open KakiHome **from the Home Screen icon**. iOS only allows push for installed web apps, on iOS 16.4 or later.
 4. Go to ⚙️ → **Reminders** on → tap **Allow**.
 5. Tap **Send a test notification** to check that everything works.
 
@@ -157,7 +157,7 @@ Android works the same way with `npx tauri android init/build` (Android Studio +
 Before you submit:
 - Change `identifier` in `src-tauri/tauri.conf.json` (currently `com.kakihub.mizu`) to your own reverse-domain ID. It must match your App Store Connect app.
 - Apple rejects apps that are "just a website". This app runs fully offline with native notifications, which helps. Adding a widget or HealthKit water logging later would strengthen it further.
-- Prepare a privacy policy URL. KakiMizu stores data on-device, which makes the policy short.
+- Prepare a privacy policy URL. KakiHome stores data on-device, which makes the policy short.
 
 ## Customising
 

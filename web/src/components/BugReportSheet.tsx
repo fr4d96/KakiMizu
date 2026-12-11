@@ -4,7 +4,7 @@ import { version } from '../../package.json';
 
 /** Where bug reports are emailed. Empty falls back to the share sheet / clipboard. */
 export const BUG_REPORT_EMAIL = 'kakinotes811@gmail.com';
-const SUBJECT = 'KakiMizu bug report';
+const SUBJECT = 'KakiHome bug report';
 
 function buildReport(description: string): string {
   return [

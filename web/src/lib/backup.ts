@@ -15,7 +15,7 @@ export async function exportBackup(): Promise<'shared' | 'downloaded' | 'cancell
 
   if (navigator.canShare?.({ files: [file] })) {
     try {
-      await navigator.share({ files: [file], title: 'KakiMizu backup' });
+      await navigator.share({ files: [file], title: 'KakiHome backup' });
       return 'shared';
     } catch (e) {
       if ((e as Error).name === 'AbortError') return 'cancelled';
@@ -37,7 +37,7 @@ export type ParsedBackup = { state: State; exportedAt: Date | null };
 
 /** Read and validate a backup file. Throws an Error with a friendly message if it's not usable. */
 export async function readBackup(file: File): Promise<ParsedBackup> {
-  const bad = new Error('That file isn’t a KakiMizu backup. Nothing was changed.');
+  const bad = new Error('That file isn’t a KakiHome backup. Nothing was changed.');
   let json: unknown;
   try {
     json = JSON.parse(await file.text());
@@ -46,7 +46,7 @@ export async function readBackup(file: File): Promise<ParsedBackup> {
   }
   const b = json as Partial<Backup> | null;
   if (!b || typeof b !== 'object' || b.app !== APP) throw bad;
-  if (b.version !== VERSION) throw new Error('This backup is from a newer KakiMizu. Nothing was changed.');
+  if (b.version !== VERSION) throw new Error('This backup is from a newer KakiHome. Nothing was changed.');
   const state = parseState(b.data);
   if (!state) throw new Error('This backup looks damaged. Nothing was changed.');
   const d = typeof b.exportedAt === 'string' ? new Date(b.exportedAt) : null;

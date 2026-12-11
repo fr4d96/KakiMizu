@@ -19,6 +19,8 @@ import { disableReminders, enableReminders, fmtReminder, nextReminder, syncProgr
 import { petName } from './lib/pets';
 import { setLeftBadge } from './lib/badge';
 import { initSound, playSfx, setMusicEnabled, setSfxEnabled } from './lib/sound';
+import { TitleMenu } from './components/TitleMenu';
+import type { HomeName } from './lib/home';
 
 function useCountUp(target: number, ms = 700) {
   const [v, setV] = useState(target);
@@ -50,7 +52,10 @@ type Flying = { id: number; x: number; y: number; dx: number; dy: number };
 type Popup = { id: number; xp: number };
 type Toast = { id: number; badge: Badge };
 
-export default function App() {
+/** What the shell passes in: the title is the home switcher. */
+export type TitleMenuProps = { budgetSummary: string; onPick: (home: HomeName) => void; swapped: boolean };
+
+export default function App({ titleMenu }: { titleMenu?: TitleMenuProps }) {
   const [state, dispatch] = useStore();
   const [today, setToday] = useState(dayKey());
   const [now, setNow] = useState(() => new Date()); // ticks so the pet reacts as you fall behind
@@ -309,9 +314,9 @@ export default function App() {
     }
     switch (r.reason) {
       case 'install':
-        return 'Add KakiMizu to your Home Screen first, then turn reminders on from there.';
+        return 'Add KakiHome to your Home Screen first, then turn reminders on from there.';
       case 'denied':
-        return 'Notifications are blocked. Allow them for KakiMizu in Settings → Notifications.';
+        return 'Notifications are blocked. Allow them for KakiHome in Settings → Notifications.';
       case 'unsupported':
         return 'This browser can’t receive push notifications.';
       default:
@@ -329,13 +334,12 @@ export default function App() {
 
       <header className="top">
         <div className="brand">
-          <h1 className="app-title" aria-label="KakiMizu">
-            {[...'KakiMizu'].map((c, i) => (
-              <span key={i} aria-hidden="true" className={i < 4 ? 'kaki' : 'mizu'} style={{ ['--i' as string]: i }}>
-                {c}
-              </span>
-            ))}
-          </h1>
+          <TitleMenu
+            current="mizu"
+            summaries={{ mizu: `${inUnit(total, s).toLocaleString()} / ${goalShown.toLocaleString()} ${unitLabel(goalShown, s)}`, budget: titleMenu?.budgetSummary }}
+            onPick={titleMenu?.onPick}
+            swapped={titleMenu?.swapped}
+          />
         </div>
         <div className="top-actions">
           <button

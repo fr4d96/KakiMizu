@@ -3,7 +3,7 @@ import { isStandalone } from '../lib/reminders';
 import { dismissInstall, dismissedThisVisit, installMode, installNow, newVisitAfter, onInstallChange, forcedMode, type InstallMode } from '../lib/install';
 
 /**
- * "Add KakiMizu to your Home Screen?" sheet, shown to visitors who opened the site in a browser.
+ * "Add KakiHome to your Home Screen?" sheet, shown to visitors who opened the site in a browser.
  *
  * - Chrome / Edge / Samsung Internet (Android, desktop): "Yes" opens the browser's own install
  *   dialog (`beforeinstallprompt`), which adds the web app in one more tap.
@@ -86,12 +86,12 @@ export function InstallPrompt({ hold = false, name = 'Mizu' }: { hold?: boolean;
   return (
     <div className={`sheet-wrap install ${open ? 'open' : ''}`} aria-hidden={!open}>
       <div className="sheet-backdrop" onClick={notNow} />
-      <div className="sheet" role="dialog" aria-label="Add KakiMizu to your Home Screen">
+      <div className="sheet" role="dialog" aria-label="Add KakiHome to your Home Screen">
         <div className="sheet-handle" />
         <div className="install-head">
           <img src="/icons/icon-192.png?v=2" alt="" width={64} height={64} />
           <div>
-            <h2>{mode === 'mac-safari' ? 'Add KakiMizu to your Dock?' : 'Add KakiMizu to your Home Screen?'}</h2>
+            <h2>{mode === 'mac-safari' ? 'Add KakiHome to your Dock?' : 'Add KakiHome to your Home Screen?'}</h2>
             <p className="muted">It opens full screen like an app, works offline, and {name} can remind you to drink.</p>
           </div>
         </div>
@@ -108,7 +108,7 @@ export function InstallPrompt({ hold = false, name = 'Mizu' }: { hold?: boolean;
         ) : (
           <>
             {mode === 'ios' ? <IosSteps /> : mode === 'android' ? <AndroidSteps /> : <MacSteps />}
-            {mode !== 'mac-safari' && <p className="hint">Then open KakiMizu from its new Home Screen icon.</p>}
+            {mode !== 'mac-safari' && <p className="hint">Then open KakiHome from its new Home Screen icon.</p>}
             <button className="primary" onClick={() => setOpen(false)}>
               Got it
             </button>
