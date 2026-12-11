@@ -42,7 +42,7 @@ const baseSteps = (name: string): Step[] => [
   {
     icon: '🫧',
     title: `Fill up ${name}`,
-    body: `The orb fills as you head toward your daily goal, and ${name} cheers you on. Hit the goal to see a little celebration, and keep your 🔥 streak going.`,
+    body: `The orb fills as you head toward your daily goal, and ${name} cheers you on. Hit the goal to see a little celebration.`,
   },
   {
     icon: '🎮',

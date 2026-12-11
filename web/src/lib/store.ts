@@ -233,19 +233,6 @@ export function totalFor(state: State, day: string): number {
   return (state.entries[day] ?? []).reduce((s, e) => s + e.ml, 0);
 }
 
-/** Consecutive days (ending today, or yesterday if today isn't done yet) that hit the goal. */
-export function streak(state: State): number {
-  const d = new Date();
-  let count = 0;
-  if (hitGoal(state, dayKey(d))) count++;
-  for (let i = 0; i < 3650; i++) {
-    d.setDate(d.getDate() - 1);
-    if (hitGoal(state, dayKey(d))) count++;
-    else break;
-  }
-  return count;
-}
-
 export function lastNDays(n: number): Date[] {
   const out: Date[] = [];
   const d = new Date();

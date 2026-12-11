@@ -1,9 +1,9 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSheetDrag } from '../lib/useSheetDrag';
 import { GULP_SIZES, inUnit, unitLabel, type Settings, type Unit } from '../lib/store';
 import { applyBackup, exportBackup, readBackup } from '../lib/backup';
 import { isIOS, isStandalone, isTauri, sendTest } from '../lib/reminders';
-import { PET_NAME_MAX, petInfo, petName } from '../lib/pets';
+import { PET_NAME_MAX, cleanPetName, petInfo, petName } from '../lib/pets';
 import { PetPicker } from './PetPicker';
 import { playSfx } from '../lib/sound';
 
@@ -47,7 +47,39 @@ function NumberDraft({ value, min, max, step, onCommit }: { value: number; min: 
 
 export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemind, onReset, onReplayWalkthrough }: Props) {
   const sheetRef = useRef<HTMLDivElement>(null);
-  useSheetDrag(sheetRef, open, onClose);
+  // Edits go to a local draft; Save applies them in one onChange. Reminders, reset, walkthrough and backups stay immediate.
+  const [draft, setDraft] = useState<Settings>(settings);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (open) {
+      setDraft(settings);
+      setSaved(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only when the sheet opens
+  }, [open]);
+  const set = (patch: Partial<Settings>) => {
+    setSaved(false);
+    setDraft((d) => ({ ...d, ...patch }));
+  };
+  const patch: Partial<Settings> = {};
+  for (const k of Object.keys(draft) as (keyof Settings)[]) {
+    if (k === 'remind') continue; // toggled immediately, never drafted
+    const v = k === 'petName' ? cleanPetName(draft.petName) : draft[k];
+    if (JSON.stringify(v) !== JSON.stringify(settings[k])) (patch as Record<string, unknown>)[k] = v;
+  }
+  const dirty = Object.keys(patch).length > 0;
+  const requestClose = () => {
+    if (dirty && !window.confirm('Discard your unsaved changes?')) return;
+    onClose();
+  };
+  const save = () => {
+    if (!dirty) return;
+    onChange(patch);
+    setSaved(true);
+    playSfx('tap');
+    setTimeout(onClose, 700);
+  };
+  useSheetDrag(sheetRef, open, requestClose);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const needsInstall = !isTauri && isIOS() && !isStandalone();
@@ -75,15 +107,15 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
     }
   };
 
-  const gulps = settings.unit === 'gulps';
-  const goalShown = inUnit(settings.goal, settings);
+  const gulps = draft.unit === 'gulps';
+  const goalShown = inUnit(draft.goal, draft);
   const clampGoal = (ml: number) => Math.max(500, Math.min(6000, ml));
   // In gulps mode step 5 gulps at a time and snap to whole sips.
   const stepGoal = (dir: 1 | -1) =>
-    onChange({
+    set({
       goal: gulps
-        ? clampGoal((Math.round(settings.goal / settings.gulpMl) + dir * 5) * settings.gulpMl)
-        : clampGoal(settings.goal + dir * 100),
+        ? clampGoal((Math.round(draft.goal / draft.gulpMl) + dir * 5) * draft.gulpMl)
+        : clampGoal(draft.goal + dir * 100),
     });
 
   const toggle = async () => {
@@ -99,14 +131,14 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
 
   return (
     <div className={`sheet-wrap ${open ? 'open' : ''}`} aria-hidden={!open}>
-      <div className="sheet-backdrop" onClick={onClose} />
-      <div className="sheet" ref={sheetRef} role="dialog" aria-label="Settings">
+      <div className="sheet-backdrop" onClick={requestClose} />
+      <div className="sheet settings-sheet" ref={sheetRef} role="dialog" aria-label="Settings">
         <div className="sheet-handle" />
         <h2>Settings</h2>
 
         <section className="set-group">
           <h3 className="set-title">Your pet</h3>
-          <PetPicker value={settings.pet} onChange={(pet) => onChange({ pet })} />
+          <PetPicker value={draft.pet} onChange={(pet) => set({ pet })} />
           <div className="set-card">
             <div className="row">
               <label htmlFor="pet-name">Name</label>
@@ -118,12 +150,12 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
                 autoCapitalize="words"
                 enterKeyHint="done"
                 maxLength={PET_NAME_MAX}
-                placeholder={petInfo(settings.pet).name}
-                value={settings.petName}
-                onChange={(e) => onChange({ petName: e.target.value.slice(0, PET_NAME_MAX) })}
+                placeholder={petInfo(draft.pet).name}
+                value={draft.petName}
+                onChange={(e) => set({ petName: e.target.value.slice(0, PET_NAME_MAX) })}
                 onBlur={(e) => {
-                  const v = e.target.value.replace(/\s+/g, ' ').trim();
-                  if (v !== settings.petName) onChange({ petName: v });
+                  const v = cleanPetName(e.target.value);
+                  if (v !== draft.petName) set({ petName: v });
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') e.currentTarget.blur();
@@ -140,7 +172,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
               <label>Measure in</label>
               <div className="seg" role="radiogroup" aria-label="Measure in">
                 {(['ml', 'gulps'] as Unit[]).map((u) => (
-                  <button key={u} role="radio" aria-checked={settings.unit === u} className={settings.unit === u ? 'on' : ''} onClick={() => onChange({ unit: u })}>
+                  <button key={u} role="radio" aria-checked={draft.unit === u} className={draft.unit === u ? 'on' : ''} onClick={() => set({ unit: u })}>
                     {u === 'ml' ? 'ml' : 'Sips'}
                   </button>
                 ))}
@@ -149,7 +181,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
             {gulps && (
               <div className="row">
                 <label>Sip size</label>
-                <select value={settings.gulpMl} onChange={(e) => onChange({ gulpMl: Number(e.target.value) })}>
+                <select value={draft.gulpMl} onChange={(e) => set({ gulpMl: Number(e.target.value) })}>
                   {GULP_SIZES.map((g) => (
                     <option key={g.ml} value={g.ml}>
                       {g.label} (~{g.ml} ml)
@@ -161,12 +193,12 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
             <div className="row">
               <label>
                 Daily goal
-                {gulps && <small>≈ {settings.goal.toLocaleString()} ml</small>}
+                {gulps && <small>≈ {draft.goal.toLocaleString()} ml</small>}
               </label>
               <div className="stepper">
                 <button onClick={() => stepGoal(-1)} aria-label="Decrease goal">−</button>
                 <strong>
-                  {goalShown.toLocaleString()} {unitLabel(goalShown, settings)}
+                  {goalShown.toLocaleString()} {unitLabel(goalShown, draft)}
                 </strong>
                 <button onClick={() => stepGoal(1)} aria-label="Increase goal">+</button>
               </div>
@@ -178,7 +210,7 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
               </label>
               <div className="cups-edit">
                 {gulps
-                  ? settings.gulpCups.map((c, i) => (
+                  ? draft.gulpCups.map((c, i) => (
                       <NumberDraft
                         key={i}
                         value={c}
@@ -186,13 +218,13 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
                         max={50}
                         step={1}
                         onCommit={(n) => {
-                          const gulpCups = [...settings.gulpCups];
+                          const gulpCups = [...draft.gulpCups];
                           gulpCups[i] = n;
-                          onChange({ gulpCups });
+                          set({ gulpCups });
                         }}
                       />
                     ))
-                  : settings.cups.map((c, i) => (
+                  : draft.cups.map((c, i) => (
                       <NumberDraft
                         key={i}
                         value={c}
@@ -200,16 +232,16 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
                         max={1500}
                         step={50}
                         onCommit={(n) => {
-                          const cups = [...settings.cups];
+                          const cups = [...draft.cups];
                           cups[i] = n;
-                          onChange({ cups });
+                          set({ cups });
                         }}
                       />
                     ))}
               </div>
             </div>
           </div>
-          {gulps && <p className="set-foot">Not sure how much you drink? Just count your sips. One sip from a glass is roughly {settings.gulpMl} ml.</p>}
+          {gulps && <p className="set-foot">Not sure how much you drink? Just count your sips. One sip from a glass is roughly {draft.gulpMl} ml.</p>}
         </section>
 
         <section className="set-group">
@@ -225,15 +257,15 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
               <>
                 <div className="row">
                   <label>From</label>
-                  <input type="time" value={settings.start} onChange={(e) => onChange({ start: e.target.value })} />
+                  <input type="time" value={draft.start} onChange={(e) => set({ start: e.target.value })} />
                 </div>
                 <div className="row">
                   <label>Until</label>
-                  <input type="time" value={settings.end} onChange={(e) => onChange({ end: e.target.value })} />
+                  <input type="time" value={draft.end} onChange={(e) => set({ end: e.target.value })} />
                 </div>
                 <div className="row">
                   <label>Every</label>
-                  <select value={settings.interval} onChange={(e) => onChange({ interval: Number(e.target.value) })}>
+                  <select value={draft.interval} onChange={(e) => set({ interval: Number(e.target.value) })}>
                     {[30, 45, 60, 90, 120, 180].map((m) => (
                       <option key={m} value={m}>
                         {m < 60 ? `${m} min` : `${m / 60} hr${m > 60 ? 's' : ''}`}
@@ -260,13 +292,13 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
           <div className="set-card">
             <div className="row">
               <label>Sound effects</label>
-              <button className={`switch ${settings.sfxEnabled ? 'on' : ''}`} onClick={() => onChange({ sfxEnabled: !settings.sfxEnabled })} aria-pressed={settings.sfxEnabled} aria-label="Sound effects">
+              <button className={`switch ${draft.sfxEnabled ? 'on' : ''}`} onClick={() => set({ sfxEnabled: !draft.sfxEnabled })} aria-pressed={draft.sfxEnabled} aria-label="Sound effects">
                 <span />
               </button>
             </div>
             <div className="row">
               <label>Background music</label>
-              <button className={`switch ${settings.musicEnabled ? 'on' : ''}`} onClick={() => onChange({ musicEnabled: !settings.musicEnabled })} aria-pressed={settings.musicEnabled} aria-label="Background music">
+              <button className={`switch ${draft.musicEnabled ? 'on' : ''}`} onClick={() => set({ musicEnabled: !draft.musicEnabled })} aria-pressed={draft.musicEnabled} aria-label="Background music">
                 <span />
               </button>
             </div>
@@ -305,9 +337,11 @@ export function SettingsSheet({ open, settings, onClose, onChange, onToggleRemin
             e.target.value = '';
           }}
         />
-        <button className="primary" onClick={onClose}>
-          Done
-        </button>
+        <div className="sheet-footer">
+          <button className="primary" onClick={save} disabled={!dirty && !saved}>
+            {saved ? 'Saved ✓' : 'Save'}
+          </button>
+        </div>
       </div>
     </div>
   );

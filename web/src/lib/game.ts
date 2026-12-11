@@ -48,7 +48,7 @@ export function xpToNext(level: number): number {
 
 export type LevelInfo = { level: number; into: number; need: number; rank: string };
 
-const RANKS: [number, string][] = [
+export const RANKS: [number, string][] = [
   [1, 'Puddle'],
   [3, 'Splash'],
   [5, 'Stream'],
@@ -58,6 +58,13 @@ const RANKS: [number, string][] = [
   [23, 'Ocean'],
   [30, 'Tide Legend'],
 ];
+
+/** Total XP from the start needed to reach `level`. */
+export function xpForLevel(level: number): number {
+  let xp = 0;
+  for (let l = 1; l < level; l++) xp += xpToNext(l);
+  return xp;
+}
 
 export function levelFor(xp: number): LevelInfo {
   let level = 1;

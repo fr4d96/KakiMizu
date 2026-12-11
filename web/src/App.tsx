@@ -9,10 +9,12 @@ import { Quests } from './components/Quests';
 import { Coin, ShopSheet } from './components/ShopSheet';
 import { AchievementsSheet } from './components/AchievementsSheet';
 import { PanelSheet } from './components/PanelSheet';
+import { BugReportSheet } from './components/BugReportSheet';
+import { RanksSheet } from './components/RanksSheet';
 import { LEVEL_COINS, progressFor, type Badge } from './lib/achievements';
 import { balance, REVIVE_COST } from './lib/shop';
 import { isRankUp, questsFor, weekMap, xpForDay } from './lib/game';
-import { OVERFED_AT, dayKey, expectedShare, fmtAmount, inUnit, isRevived, lineFor, moodFor, REVIVED_LINE, streak, totalFor, unitLabel, useStore, type Settings } from './lib/store';
+import { OVERFED_AT, dayKey, expectedShare, fmtAmount, inUnit, isRevived, lineFor, moodFor, REVIVED_LINE, totalFor, unitLabel, useStore, type Settings } from './lib/store';
 import { disableReminders, enableReminders, fmtReminder, nextReminder, syncProgress, syncSettings } from './lib/reminders';
 import { petName } from './lib/pets';
 import { setLeftBadge } from './lib/badge';
@@ -61,6 +63,8 @@ export default function App() {
   const [panel, setPanel] = useState<null | 'quests' | 'map' | 'log'>(null);
   const [walk, setWalk] = useState(shouldAutoShowWalkthrough);
   const [custom, setCustom] = useState(false);
+  const [bugOpen, setBugOpen] = useState(false);
+  const [ranksOpen, setRanksOpen] = useState(false);
   const [customMl, setCustomMl] = useState(300);
   const [customGulps, setCustomGulps] = useState(5);
   const [flying, setFlying] = useState<Flying[]>([]);
@@ -89,7 +93,7 @@ export default function App() {
   useEffect(() => setSfxEnabled(s.sfxEnabled), [s.sfxEnabled]);
   useEffect(() => setMusicEnabled(s.musicEnabled), [s.musicEnabled]);
   // Sheets whoosh open and closed.
-  const anyOpen = sheet || shopOpen || achOpen || panel !== null || custom;
+  const anyOpen = sheet || shopOpen || achOpen || panel !== null || custom || bugOpen || ranksOpen;
   const wasOpen = useRef(anyOpen);
   useEffect(() => {
     if (anyOpen !== wasOpen.current) playSfx(anyOpen ? 'open' : 'close');
@@ -114,10 +118,9 @@ export default function App() {
     : s.cups.map((ml) => ({ ml, label: `+${ml} ml` }));
   const customAmountMl = gulps ? customGulps * s.gulpMl : customMl;
   const entries = [...(state.entries[today] ?? [])].reverse();
-  const days = streak(state);
 
   // Game layer: all derived from the log, so undoing a drink undoes its XP too.
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- `today` re-runs it at midnight (streak runs end at today)
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `today` re-runs it at midnight
   const prog = useMemo(() => progressFor(state), [state.entries, goal, today]);
   const { xp, level: lv, badges } = prog;
   const coins = balance(prog.earned, s.shop);
@@ -335,10 +338,6 @@ export default function App() {
           </h1>
         </div>
         <div className="top-actions">
-          <span className={`streak ${days > 0 ? 'lit' : ''}`} title="Day streak">
-            <span className="flame">🔥</span>
-            {days}
-          </span>
           <button
               className="icon-btn unit-btn"
               onClick={() => changeSettings({ unit: gulps ? 'ml' : 'gulps' })}
@@ -355,6 +354,9 @@ export default function App() {
                 )}
               </svg>
             </button>
+          <button className="icon-btn bug-btn" onClick={() => setBugOpen(true)} aria-label="Report a bug" aria-haspopup="dialog">
+            <span aria-hidden="true">🐞</span>
+          </button>
           <button className="icon-btn" onClick={() => setSheet(true)} aria-label="Settings">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
               <circle cx="12" cy="12" r="3" />
@@ -436,14 +438,30 @@ export default function App() {
               </span>
             ))}
           </div>
-          <div className="hud hud-top hud-under" aria-label={`Level ${lv.level} ${lv.rank}, ${lv.into} of ${lv.need} XP`}>
+          <div
+            className="hud hud-top hud-under hud-tap"
+            role="button"
+            tabIndex={0}
+            aria-haspopup="dialog"
+            aria-label={`${name}, level ${lv.level} ${lv.rank}, ${lv.into} of ${lv.need} XP. Show ranks`}
+            onClick={() => setRanksOpen(true)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setRanksOpen(true);
+              }
+            }}
+          >
             <span className="lv-badge" key={lv.level}>
               <small>LV</small>
               {lv.level}
             </span>
             <div className="hud-xp">
               <div className="hud-row">
-                <b>{lv.rank}</b>
+                <b>
+                  {name}
+                  <em> · {lv.rank}</em>
+                </b>
                 <span>
                   {lv.into}/{lv.need} XP
                 </span>
@@ -637,6 +655,8 @@ export default function App() {
       />
       <AchievementsSheet open={achOpen} onClose={() => setAchOpen(false)} badges={badges} coins={coins} />
 
+      <BugReportSheet open={bugOpen} onClose={() => setBugOpen(false)} />
+      <RanksSheet open={ranksOpen} onClose={() => setRanksOpen(false)} level={lv.level} xp={xp} />
       <InstallPrompt hold={walk} name={name} />
       <Walkthrough open={walk} onClose={() => setWalk(false)} settings={s} onChange={changeSettings} />
 
