@@ -1,0 +1,295 @@
+/**
+ * KakiBudget: Google Sheet sync.
+ *
+ * Paste this whole file into Extensions → Apps Script of your Google Sheet, then
+ * Deploy → New deployment → Web app (Execute as: Me, Who has access: Anyone).
+ * Every request must carry the secret key: see the "KakiBudget" menu in the sheet.
+ *
+ * The sheet keeps two tabs: "Expenses" and "Funds". You can edit them directly;
+ * the app picks up the changes the next time it syncs.
+ *
+ * Since KakiHome 2.2.0 there is a third tab, "QR codes" (made when the first code is saved):
+ * one row per payment QR code. A picture is too long for one cell (50,000 characters at most),
+ * so it is split over the columns image, image2, image3... Leave those cells as they are.
+ * Every older action answers exactly as before, plus one extra field, qr.stamp, that changes
+ * whenever the QR codes do (the older KakiBudget site ignores it).
+ */
+
+var ENTRY_TAB = 'Expenses';
+var FUND_TAB = 'Funds';
+var ENTRY_HEADERS = ['id', 'date', 'category', 'description', 'amount', 'note'];
+var FUND_HEADERS = ['id', 'description', 'amount'];
+var KEY_PROP = 'SECRET_KEY';
+var QR_TAB = 'QR codes';
+var QR_HEADERS = ['id', 'label', 'note', 'updated'];
+var QR_CHUNK = 45000;     // characters of picture per cell (a cell holds at most 50,000)
+var QR_MAX = 1000000;     // largest picture kept, in characters
+
+// ---------- menu in the sheet ----------
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('KakiBudget')
+    .addItem('Show secret key', 'showSecretKey')
+    .addItem('Make a new secret key', 'makeNewSecretKey')
+    .addToUi();
+}
+
+function showSecretKey() {
+  var props = PropertiesService.getScriptProperties();
+  var key = props.getProperty(KEY_PROP);
+  if (!key) {
+    key = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+    props.setProperty(KEY_PROP, key);
+  }
+  readTable_(ENTRY_TAB, ENTRY_HEADERS); // creates the tabs on first run
+  readTable_(FUND_TAB, FUND_HEADERS);
+  SpreadsheetApp.getUi().alert('KakiBudget secret key',
+    'Paste this into the app\'s "Google Sheet" settings:\n\n' + key +
+    '\n\nKeep it private: anyone with this key and the web app link can read and change your data.',
+    SpreadsheetApp.getUi().ButtonSet.OK);
+}
+
+function makeNewSecretKey() {
+  PropertiesService.getScriptProperties().deleteProperty(KEY_PROP);
+  showSecretKey();
+}
+
+// ---------- web app ----------
+function doGet() {
+  return ContentService.createTextOutput('KakiBudget sync is running. The app talks to this link with POST requests.');
+}
+
+function doPost(e) {
+  var req;
+  try { req = JSON.parse(e.postData.contents); } catch (err) { return json_({ ok: false, error: 'Bad request' }); }
+
+  var key = PropertiesService.getScriptProperties().getProperty(KEY_PROP);
+  if (!key) return json_({ ok: false, error: 'No secret key yet. In the sheet, open KakiBudget → Show secret key.' });
+  if (req.key !== key) return json_({ ok: false, error: 'Wrong secret key' });
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var entries = readTable_(ENTRY_TAB, ENTRY_HEADERS);
+    var funds = readTable_(FUND_TAB, FUND_HEADERS);
+    var changedEntries = false, changedFunds = false;
+    var qrBefore = qrStamp_(), qrAfter = qrBefore, qrCodes = null, qrChanged = false;
+
+    switch (req.action) {
+      case 'list':
+        break;
+      case 'put':
+        upsert_(entries, cleanEntry_(req.entry)); changedEntries = true; break;
+      case 'del':
+        entries = entries.filter(function (r) { return r.id !== req.id; }); changedEntries = true; break;
+      case 'putFund':
+        upsert_(funds, cleanFund_(req.fund)); changedFunds = true; break;
+      case 'delFund':
+        funds = funds.filter(function (r) { return r.id !== req.id; }); changedFunds = true; break;
+      case 'replace':
+        entries = (req.entries || []).map(cleanEntry_);
+        funds = (req.funds || []).map(cleanFund_);
+        changedEntries = changedFunds = true; break;
+      case 'listQr':
+        qrCodes = readQr_(); break;
+      case 'putQr':
+        var code = cleanQr_(req.code);
+        var list = readQr_();
+        upsert_(list, code);
+        writeQr_(list); qrChanged = true; break;
+      case 'delQr':
+        writeQr_(readQr_().filter(function (q) { return q.id !== String(req.id); })); qrChanged = true; break;
+      default:
+        return json_({ ok: false, error: 'Unknown action: ' + req.action });
+    }
+    if (changedEntries) writeTable_(ENTRY_TAB, ENTRY_HEADERS, entries);
+    if (changedFunds) writeTable_(FUND_TAB, FUND_HEADERS, funds);
+    if (qrChanged) { SpreadsheetApp.flush(); qrAfter = qrStamp_(); }
+    var out = { ok: true, entries: entries, funds: funds, qr: { stamp: qrAfter } };
+    if (qrChanged) out.qr.prev = qrBefore; // lets the app tell its own change from someone else's
+    if (qrCodes) out.qrCodes = qrCodes;
+    return json_(out);
+  } catch (err) {
+    return json_({ ok: false, error: String(err && err.message || err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ---------- helpers ----------
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function upsert_(list, row) {
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].id === row.id) { list[i] = row; return; }
+  }
+  list.push(row);
+}
+
+function cleanEntry_(e) {
+  e = e || {};
+  return {
+    id: String(e.id || Utilities.getUuid()),
+    date: cleanDate_(e.date),
+    category: String(e.category || 'Other').trim(),
+    description: String(e.description || '').trim(),
+    amount: cleanAmount_(e.amount),
+    note: String(e.note || '').trim()
+  };
+}
+
+function cleanFund_(f) {
+  f = f || {};
+  return { id: String(f.id || Utilities.getUuid()), description: String(f.description || 'Funds').trim(), amount: cleanAmount_(f.amount) };
+}
+
+function cleanAmount_(v) {
+  if (typeof v === 'number') return Math.round(v * 100) / 100;
+  var n = Number(String(v || '').replace(/[^0-9.\-]/g, ''));
+  return isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+/** Dates are kept as text: "YYYY-MM-DD", "YYYY-MM" (month only) or "YYYY" (year only). */
+function cleanDate_(v) {
+  if (v instanceof Date) {
+    return Utilities.formatDate(v, SpreadsheetApp.getActive().getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  }
+  var s = String(v == null ? '' : v).trim();
+  var m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); // 29/11/2026 typed by hand (day first)
+  if (m) return m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+  return s;
+}
+
+/** Reads a tab into objects. Creates the tab if missing, and gives an id to rows typed in by hand. */
+function readTable_(name, headers) {
+  var ss = SpreadsheetApp.getActive();
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+    writeTable_(name, headers, []);
+    return [];
+  }
+  var values = sheet.getDataRange().getValues();
+  if (values.length < 1) return [];
+  var head = values[0].map(function (h) { return String(h).trim().toLowerCase(); });
+  var rows = [], missingId = false;
+  for (var r = 1; r < values.length; r++) {
+    var obj = {}, blank = true;
+    headers.forEach(function (h) {
+      var c = head.indexOf(h);
+      var v = c >= 0 ? values[r][c] : '';
+      if (v !== '' && v !== null) blank = false;
+      obj[h] = v;
+    });
+    if (blank) continue;
+    if (!obj.id) { obj.id = Utilities.getUuid(); missingId = true; }
+    rows.push(headers === ENTRY_HEADERS ? cleanEntry_(obj) : cleanFund_(obj));
+  }
+  if (missingId) writeTable_(name, headers, rows);
+  return rows;
+}
+
+function writeTable_(name, headers, rows) {
+  var sheet = SpreadsheetApp.getActive().getSheetByName(name);
+  sheet.clearContents();
+  var height = Math.max(rows.length + 1, 2);
+  // Text format first, so "2025-08" or "2025" are not turned into dates or numbers.
+  sheet.getRange(1, 1, Math.max(sheet.getMaxRows(), height), headers.length).setNumberFormat('@');
+  var amountCol = headers.indexOf('amount') + 1;
+  sheet.getRange(2, amountCol, Math.max(sheet.getMaxRows() - 1, 1), 1).setNumberFormat('#,##0.00');
+  var out = [headers].concat(rows.map(function (r) { return headers.map(function (h) { return r[h] == null ? '' : r[h]; }); }));
+  sheet.getRange(1, 1, out.length, headers.length).setValues(out);
+  sheet.setFrozenRows(1);
+  sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+}
+
+// ---------- payment QR codes ----------
+/** A code from the app, checked. Errors start with "Bad QR code" so the app knows not to retry. */
+function cleanQr_(q) {
+  q = q || {};
+  var label = String(q.label || '').trim().slice(0, 60);
+  var image = String(q.image || '');
+  if (!label) throw new Error('Bad QR code: give it a label.');
+  if (image.length > QR_MAX || !/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+\/=]+$/.test(image)) {
+    throw new Error('Bad QR code: the picture must be a JPEG, PNG, WebP or GIF under 1 MB.');
+  }
+  return {
+    id: String(q.id || Utilities.getUuid()).slice(0, 100),
+    label: label,
+    note: String(q.note || '').trim().slice(0, 120),
+    image: image,
+    updated: new Date().toISOString()
+  };
+}
+
+/** Text that Sheets would read as a formula gets a leading apostrophe; reading takes it off again. */
+function qrCell_(v) {
+  var s = String(v == null ? '' : v);
+  return /^[=+\-@']/.test(s) ? "'" + s : s;
+}
+function qrUncell_(v) {
+  var s = String(v == null ? '' : v);
+  return /^'[=+\-@']/.test(s) ? s.slice(1) : s;
+}
+
+/** Fingerprint of the QR codes tab ("none" when there is no tab yet). Cheap next to sending the pictures. */
+function qrStamp_() {
+  var sheet = SpreadsheetApp.getActive().getSheetByName(QR_TAB);
+  if (!sheet) return 'none';
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(sheet.getDataRange().getValues()), Utilities.Charset.UTF_8);
+  return Utilities.base64Encode(bytes);
+}
+
+/** Every code in the tab, pictures joined back together. Rows typed in without an id get one. */
+function readQr_() {
+  var sheet = SpreadsheetApp.getActive().getSheetByName(QR_TAB);
+  if (!sheet) return [];
+  var values = sheet.getDataRange().getValues();
+  if (values.length < 2) return [];
+  var head = values[0].map(function (h) { return String(h).trim().toLowerCase(); });
+  var imageCols = [];
+  head.forEach(function (h, c) {
+    var m = h.match(/^image(\d*)$/);
+    if (m) imageCols.push({ c: c, n: m[1] ? Number(m[1]) : 1 });
+  });
+  imageCols.sort(function (a, b) { return a.n - b.n; });
+  var col = function (name) { return head.indexOf(name); };
+  var out = [], missingId = false;
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var get = function (name) { var c = col(name); return c >= 0 ? qrUncell_(row[c]).trim() : ''; };
+    var image = imageCols.map(function (ic) { return qrUncell_(row[ic.c]); }).join('');
+    if (!image && !get('label')) continue;
+    var id = get('id');
+    if (!id) { id = Utilities.getUuid(); missingId = true; }
+    out.push({ id: id, label: get('label'), note: get('note'), image: image, updated: get('updated') });
+  }
+  if (missingId) writeQr_(out);
+  return out;
+}
+
+/** Rewrite the tab: one row per code, the picture over as many image columns as it needs. */
+function writeQr_(list) {
+  var ss = SpreadsheetApp.getActive();
+  var sheet = ss.getSheetByName(QR_TAB) || ss.insertSheet(QR_TAB);
+  var parts = list.map(function (q) {
+    var chunks = [];
+    for (var i = 0; i < q.image.length; i += QR_CHUNK) chunks.push(q.image.slice(i, i + QR_CHUNK));
+    return chunks;
+  });
+  var n = Math.max(1, Math.max.apply(null, parts.map(function (p) { return p.length; }).concat([1])));
+  var headers = QR_HEADERS.slice();
+  for (var k = 1; k <= n; k++) headers.push(k === 1 ? 'image' : 'image' + k);
+  var rows = list.map(function (q, i) {
+    var row = QR_HEADERS.map(function (h) { return qrCell_(q[h]); });
+    for (var k = 0; k < n; k++) row.push(qrCell_(parts[i][k] || ''));
+    return row;
+  });
+  sheet.clearContents();
+  var out = [headers].concat(rows);
+  sheet.getRange(1, 1, Math.max(sheet.getMaxRows(), out.length), Math.max(sheet.getMaxColumns(), headers.length)).setNumberFormat('@');
+  sheet.getRange(1, 1, out.length, headers.length).setValues(out);
+  sheet.setFrozenRows(1);
+  sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+}

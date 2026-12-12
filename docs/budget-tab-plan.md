@@ -37,6 +37,7 @@ KakiBudget today: `app.js` (1,292 lines), `style.css` (4,915 lines), `index.html
 - **D2. Look.** Same cream buttons, ink borders and Fredoka as KakiMizu, but KakiBudget gets its own background colour (deep green `#0f6e56` in the mockup) so you always know which home you're on. Drop Budget's accent picker.
 - **D3. Desktop. Decided 2026-12-11:** drop the sidebar layout and the keyboard shortcuts (`N`, `P`, `/`). KakiBudget works at phone width on any screen.
 - **D4. Sync. Decided 2026-12-11:** the Google Sheet stays the way KakiBudget syncs, and stays the source of truth: same Sheet, same `Code.gs`, same URL and key. KakiMizu becomes one more device on that Sheet, like a second phone. The old site and the new app can both stay connected to it at the same time, and anyone who edits the Sheet directly carries on as before.
+  **Update 2026-12-12 (2.2.0):** payment QR codes sync through the Sheet too. `Code.gs` gained `listQr / putQr / delQr` and a `QR codes` tab (pictures split over `image, image2...` cells, 45,000 characters each); every older action answers as before plus a `qr.stamp` field, so the old site keeps working. The updated script is `docs/apps-script/Code.gs`, redeploy steps in `docs/apps-script/README.md`. With the old script deployed, QR codes stay on the device as before.
 
 ## How it's built
 

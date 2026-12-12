@@ -1,3 +1,4 @@
+import type { QrSupport } from './sheet';
 import type { QrCode } from './types';
 
 /** Pure helpers for the payment QR codes (app.js: payDialog, qrFormDialog, qrViewDialog). */
@@ -49,6 +50,13 @@ export const qrSettingLabel = (count: number): string =>
 /** "2 QR codes added, 1 updated." */
 export const qrImportNote = (added: number, updated: number): string =>
   `${added} QR code${added === 1 ? '' : 's'} added${updated ? `, ${updated} updated` : ''}.`;
+
+/** The line under the Pay sheet's codes: where they are kept. */
+export function qrWhere(connected: boolean, support: QrSupport): string {
+  if (!connected) return 'Saved on this device and in backups. Connect your Google Sheet to have them on your other devices too.';
+  if (support === 'old') return 'Saved on this device only: update the Apps Script in your Google Sheet to keep QR codes there too.';
+  return 'Saved on this device and in your Google Sheet, so your other devices get them too.';
+}
 
 /** Largest QR file KakiBudget will read. */
 export const MAX_QR_FILE_BYTES = 20 * 1024 * 1024;

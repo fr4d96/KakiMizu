@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { actions, budgetReducer, initialState } from './store';
-import { QUEUE_KEY, SYNC_KEY, SheetSync, callSheet, configProblem, moreLabel, opFromAction, readConfig, readQueue, statusLabel, validSyncUrl, type FetchFn, type KV, type SheetOp } from './sheet';
-import { STORAGE_KEY, type BudgetRecords, type Entry, type Fund } from './types';
+import { QR_SHEET_MAX, QR_SYNC_KEY, QUEUE_KEY, SYNC_KEY, SheetSync, callSheet, configProblem, moreLabel, opFromAction, readConfig, readQueue, statusLabel, validSyncUrl, type FetchFn, type KV, type SheetOp } from './sheet';
+import { STORAGE_KEY, type BudgetRecords, type Entry, type Fund, type QrCode } from './types';
 
 // Everything here uses a fake Sheet behind an injected fetch. Nothing reaches the network.
 
@@ -22,10 +22,12 @@ function memStorage(initial: Record<string, string> = {}, opts: { failWrites?: b
   };
 }
 
-/** A tiny Code.gs: same actions, same answers. */
-function fakeSheet(start: { entries?: unknown[]; funds?: unknown[] } = {}, key = KEY) {
+/** A tiny Code.gs: same actions, same answers. `qr: true` is the updated script (QR codes tab, stamps). */
+function fakeSheet(start: { entries?: unknown[]; funds?: unknown[]; qr?: boolean; qrCodes?: unknown[] } = {}, key = KEY) {
   let entries: any[] = [...(start.entries ?? [])];
   let funds: any[] = [...(start.funds ?? [])];
+  let qrCodes: any[] = [...(start.qrCodes ?? [])];
+  let version = 0;
   const calls: any[] = [];
   const inits: RequestInit[] = [];
   const state = { down: false, httpStatus: 200, html: false, failNext: 0 };
@@ -38,6 +40,16 @@ function fakeSheet(start: { entries?: unknown[]; funds?: unknown[] } = {}, key =
     const reply = (body: unknown) => ({ ok: state.httpStatus === 200, status: state.httpStatus, json: async () => { if (state.html) throw new SyntaxError('<html>'); return body; } });
     if (req.key !== key) return reply({ ok: false, error: 'Wrong secret key' });
     const upsert = (list: any[], row: any) => { const i = list.findIndex((r) => r.id === row.id); if (i >= 0) list[i] = row; else list.push(row); };
+    if (start.qr) {
+      const prev = 'v' + version;
+      switch (req.action) {
+        case 'listQr': return reply({ ok: true, entries, funds, qr: { stamp: prev }, qrCodes });
+        case 'putQr':
+          if (req.code?.label === 'REFUSE') return reply({ ok: false, error: 'Bad QR code: give it a label.' });
+          upsert(qrCodes, req.code); version++; return reply({ ok: true, entries, funds, qr: { stamp: 'v' + version, prev } });
+        case 'delQr': qrCodes = qrCodes.filter((q) => q.id !== req.id); version++; return reply({ ok: true, entries, funds, qr: { stamp: 'v' + version, prev } });
+      }
+    }
     switch (req.action) {
       case 'list': break;
       case 'put': upsert(entries, req.entry); break;
@@ -47,16 +59,19 @@ function fakeSheet(start: { entries?: unknown[]; funds?: unknown[] } = {}, key =
       case 'replace': entries = [...(req.entries ?? [])]; funds = [...(req.funds ?? [])]; break;
       default: return reply({ ok: false, error: 'Unknown action: ' + req.action });
     }
-    return reply({ ok: true, entries, funds });
+    return reply(start.qr ? { ok: true, entries, funds, qr: { stamp: 'v' + version } } : { ok: true, entries, funds });
   });
-  return { fetchFn, calls, inits, state, get entries() { return entries; }, get funds() { return funds; } };
+  /** Someone else changed the QR tab (another phone, or by hand). */
+  const editQr = (list: any[]) => { qrCodes = list; version++; };
+  return { fetchFn, calls, inits, state, editQr, get entries() { return entries; }, get funds() { return funds; }, get qrCodes() { return qrCodes; } };
 }
 
-function make(opts: { storage?: ReturnType<typeof memStorage>; sheet?: ReturnType<typeof fakeSheet>; local?: BudgetRecords; online?: boolean; sample?: boolean } = {}) {
+function make(opts: { storage?: ReturnType<typeof memStorage>; sheet?: ReturnType<typeof fakeSheet>; local?: BudgetRecords; online?: boolean; sample?: boolean; qr?: QrCode[] } = {}) {
   const storage = opts.storage ?? memStorage();
   const sheet = opts.sheet ?? fakeSheet();
-  const env = { online: opts.online ?? true, sample: opts.sample ?? false, local: opts.local ?? { entries: [], funds: [] } as BudgetRecords };
+  const env = { online: opts.online ?? true, sample: opts.sample ?? false, local: opts.local ?? { entries: [], funds: [] } as BudgetRecords, qr: opts.qr ?? [] as QrCode[] };
   const applied: BudgetRecords[] = [];
+  const appliedQr: QrCode[][] = [];
   const sync = new SheetSync({
     storage,
     fetch: sheet.fetchFn,
@@ -64,8 +79,10 @@ function make(opts: { storage?: ReturnType<typeof memStorage>; sheet?: ReturnTyp
     disabled: () => env.sample,
     getRecords: () => env.local,
     applyRecords: (r) => { env.local = r; applied.push(r); },
+    getQr: () => env.qr,
+    applyQr: (q) => { env.qr = q; appliedQr.push(q); },
   });
-  return { sync, storage, sheet, env, applied };
+  return { sync, storage, sheet, env, applied, appliedQr };
 }
 
 /** Connect without asking (device or Sheet is empty, or the choice is made). */
@@ -527,5 +544,180 @@ describe('listeners', () => {
     seen.mockClear();
     m.sync.wentOffline();
     expect(seen).not.toHaveBeenCalled();
+  });
+});
+
+describe('QR codes in the Sheet', () => {
+  const img = (n = 1) => 'data:image/jpeg;base64,' + 'QUJD'.repeat(n);
+  const q = (id: string, over: Partial<QrCode> = {}): QrCode => ({ id, label: 'Seller ' + id, note: '', image: img(), ...over });
+  const actionsSent = (sheet: ReturnType<typeof fakeSheet>) => sheet.calls.map((c) => c.action);
+
+  it('first sync with an updated script: joins both lists, uploads the codes only on this device', async () => {
+    const sheet = fakeSheet({ qr: true, qrCodes: [q('s1'), q('both', { label: 'Sheet copy' })] });
+    const m = await connected({ sheet, qr: [q('both', { label: 'Phone copy' }), q('p1')] });
+    await m.sync.flush();
+    expect(actionsSent(sheet)).toEqual(['list', 'listQr', 'putQr']);
+    expect(sheet.qrCodes.map((c) => c.id).sort()).toEqual(['both', 'p1', 's1']);
+    // The Sheet's copy wins for a code on both; nothing on the phone is lost.
+    expect(m.env.qr.map((c) => c.id).sort()).toEqual(['both', 'p1', 's1']);
+    expect(m.env.qr.find((c) => c.id === 'both')!.label).toBe('Sheet copy');
+    expect(m.sync.getSnapshot().qr).toBe('on');
+    expect(JSON.parse(m.storage.getItem(QR_SYNC_KEY)!)).toEqual({ stamp: 'v1', support: 'on' });
+  });
+
+  it('downloads the QR list only when the Sheet says it changed', async () => {
+    const sheet = fakeSheet({ qr: true, qrCodes: [q('s1')] });
+    const m = await connected({ sheet });
+    await m.sync.flush();
+    sheet.calls.length = 0;
+    await m.sync.flush();
+    expect(actionsSent(sheet)).toEqual(['list']); // nothing new: no big download
+    sheet.editQr([q('s1'), q('s2')]);
+    await m.sync.flush();
+    expect(actionsSent(sheet)).toEqual(['list', 'list', 'listQr']);
+    expect(m.env.qr.map((c) => c.id)).toEqual(['s1', 's2']);
+  });
+
+  it('a code deleted in the Sheet (another phone) is removed here too', async () => {
+    const sheet = fakeSheet({ qr: true, qrCodes: [q('a'), q('b')] });
+    const m = await connected({ sheet });
+    await m.sync.flush();
+    sheet.editQr([q('a')]);
+    await m.sync.flush();
+    expect(m.env.qr.map((c) => c.id)).toEqual(['a']);
+  });
+
+  it('own adds, edits and deletes go through the queue without downloading the list again', async () => {
+    const sheet = fakeSheet({ qr: true });
+    const m = await connected({ sheet });
+    await m.sync.flush();
+    sheet.calls.length = 0;
+    m.env.qr = [q('n1')];
+    m.sync.putQr(q('n1'));
+    await vi.waitFor(() => expect(m.sync.getSnapshot().syncing).toBe(false));
+    m.env.qr = [];
+    m.sync.delQr('n1');
+    await vi.waitFor(() => expect(sheet.calls.length).toBe(2));
+    await vi.waitFor(() => expect(m.sync.getSnapshot().syncing).toBe(false));
+    expect(actionsSent(sheet)).toEqual(['putQr', 'delQr']);
+    expect(sheet.qrCodes).toEqual([]);
+    expect(m.sync.waiting).toBe(0);
+  });
+
+  it('a QR change made offline waits in the queue with the expenses, in order', async () => {
+    const sheet = fakeSheet({ qr: true });
+    const m = await connected({ sheet });
+    await m.sync.flush();
+    m.env.online = false;
+    m.sync.putQr(q('x'));
+    m.sync.queueAction(actions.putEntry({ date: '2026-12-02', amount: 5, category: 'Grocery', description: 'milk', note: '' }));
+    expect(m.sync.waiting).toBe(2);
+    expect(readQueue(m.storage).map((o) => o.action)).toEqual(['putQr', 'put']);
+    m.env.online = true;
+    sheet.calls.length = 0;
+    await m.sync.flush();
+    expect(actionsSent(sheet)).toEqual(['putQr', 'put']);
+    expect(sheet.qrCodes.map((c) => c.id)).toEqual(['x']);
+  });
+
+  it('importing a backup (replace) does not drop QR codes waiting to be sent', async () => {
+    const sheet = fakeSheet({ qr: true });
+    const m = await connected({ sheet, online: false });
+    m.sync.putQr(q('x'));
+    m.sync.queueAction(actions.replaceAll({ entries: [e('a')], funds: [] }));
+    expect(readQueue(m.storage).map((o) => o.action)).toEqual(['putQr', 'replace']);
+  });
+
+  it('QR codes are real in sample mode: their changes are queued and sent once sample mode ends', async () => {
+    const sheet = fakeSheet({ qr: true });
+    const m = await connected({ sheet, sample: true });
+    m.sync.putQr(q('x'));
+    expect(m.sync.waiting).toBe(1);
+    await m.sync.flush();
+    expect(sheet.calls).toEqual([]);
+    m.env.sample = false;
+    await m.sync.flush();
+    expect(sheet.qrCodes.map((c) => c.id)).toEqual(['x']);
+  });
+
+  it('an old script (no QR support): codes stay here, nothing QR is sent, expenses still sync', async () => {
+    const sheet = fakeSheet({ entries: [e('a')] });
+    const m = await connected({ sheet, qr: [q('p1')] });
+    m.sync.putQr(q('p1'));
+    m.sync.queueAction(actions.delEntry('a'));
+    await vi.waitFor(() => expect(m.sync.waiting).toBe(0));
+    await vi.waitFor(() => expect(m.sync.getSnapshot().syncing).toBe(false));
+    // The putQr got "Unknown action" and was dropped; the del behind it went through.
+    expect(actionsSent(sheet)).toEqual(['putQr', 'del']);
+    expect(sheet.entries).toEqual([]);
+    expect(m.sync.getSnapshot().status.kind).toBe('ok');
+    expect(m.sync.getSnapshot().qr).toBe('old');
+    expect(m.env.qr.map((c) => c.id)).toEqual(['p1']);
+    sheet.calls.length = 0;
+    m.sync.putQr(q('p2'));
+    expect(m.sync.waiting).toBe(0); // not even queued any more
+  });
+
+  it('an old script found by a plain list also turns QR sync off', async () => {
+    const m = await connected({ sheet: fakeSheet() });
+    await m.sync.flush();
+    expect(m.sync.getSnapshot().qr).toBe('old');
+    expect(m.sheet.calls.map((c) => c.action)).toEqual(['list']);
+  });
+
+  it('after the script is updated, the next sync turns QR sync on and uploads this device\'s codes', async () => {
+    const storage = memStorage({ [QR_SYNC_KEY]: JSON.stringify({ stamp: null, support: 'old' }) });
+    const sheet = fakeSheet({ qr: true });
+    const m = await connected({ sheet, storage, qr: [q('p1')] });
+    await m.sync.flush();
+    expect(m.sync.getSnapshot().qr).toBe('on');
+    expect(sheet.qrCodes.map((c) => c.id)).toEqual(['p1']);
+  });
+
+  it('a code the Sheet refuses is dropped instead of blocking the queue; oversize codes are never sent', async () => {
+    const sheet = fakeSheet({ qr: true });
+    const m = await connected({ sheet, online: false });
+    m.sync.putQr(q('bad', { label: 'REFUSE' }));
+    m.sync.putQr(q('nolabel', { label: '' }));
+    m.sync.putQr(q('huge', { image: img(Math.ceil(QR_SHEET_MAX / 4)) }));
+    m.sync.putQr(q('ok'));
+    expect(readQueue(m.storage).map((o) => (o as { code: QrCode }).code.id)).toEqual(['bad', 'ok']);
+    m.env.online = true;
+    await m.sync.flush();
+    expect(m.sync.waiting).toBe(0);
+    expect(sheet.qrCodes.map((c) => c.id)).toEqual(['ok']);
+  });
+
+  it('a network failure on a QR request keeps it queued to retry', async () => {
+    const sheet = fakeSheet({ qr: true });
+    const m = await connected({ sheet });
+    await m.sync.flush();
+    sheet.state.down = true;
+    m.sync.putQr(q('x'));
+    await vi.waitFor(() => expect(m.sync.getSnapshot().syncing).toBe(false));
+    expect(m.sync.waiting).toBe(1);
+    sheet.state.down = false;
+    await m.sync.flush();
+    expect(sheet.qrCodes.map((c) => c.id)).toEqual(['x']);
+  });
+
+  it('connect keeping the Sheet copy joins the QR lists straight away', async () => {
+    const sheet = fakeSheet({ qr: true, entries: [e('a')], qrCodes: [q('s1')] });
+    const m = make({ sheet, qr: [q('p1')] });
+    const check = await m.sync.inspect(CONF);
+    if (check.kind !== 'ready') throw new Error(check.kind);
+    m.sync.finishConnect(check.conf, check.keep, check.remote);
+    await vi.waitFor(() => expect(sheet.qrCodes.length).toBe(2));
+    await vi.waitFor(() => expect(m.sync.getSnapshot().syncing).toBe(false));
+    expect(m.env.qr.map((c) => c.id).sort()).toEqual(['p1', 's1']);
+  });
+
+  it('disconnect forgets what it knew about the Sheet\'s QR codes', async () => {
+    const sheet = fakeSheet({ qr: true });
+    const m = await connected({ sheet });
+    await m.sync.flush();
+    m.sync.disconnect();
+    expect(m.storage.getItem(QR_SYNC_KEY)).toBeNull();
+    expect(m.sync.getSnapshot().qr).toBe('unknown');
   });
 });

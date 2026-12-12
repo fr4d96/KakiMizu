@@ -29,7 +29,7 @@ import { limitPatch, removeLimitPatch, type CategoryScope } from './lib/plan';
 import { rm } from './format';
 import { backupFileName, backupText, buildBackup, buildQrExport, cleanQrCodes, csvFileName, demoPrefs, makeDemo, MAX_BACKUP_BYTES, mergeQr, parseBackup, prefsAfterImport, qrFileNameExport, toCsv } from './lib/backup';
 import { IMPORT_DONE, IMPORT_TITLE, RESET_DONE, RESET_SAMPLE, RESET_SAMPLE_DONE, backupDoneText, deleteFundMessage, importFailed, importIsDestructive, importMessage, isPayHash, motionLabel, motionOn, resetReal, startsInSample, welcomeBack } from './lib/more';
-import { MAX_QR_FILE_BYTES, qrImportNote } from './lib/qr';
+import { MAX_QR_FILE_BYTES, qrImportNote, qrWhere } from './lib/qr';
 import { dayKeyOf, daysInMonth, monthKeyOf, monthName, monthOf } from './lib/dates';
 import { defaultFilters, type ActivityFilters } from './lib/activity';
 import { SAVE_FAILED, actions, budgetReducer, type BudgetAction, initialState, tryWriteRecords, useBudgetStore, type EntryInput, type FundInput } from './lib/store';
@@ -71,10 +71,12 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
   const [demo, demoDispatch] = useReducer(budgetReducer, undefined, () => ({ ...initialState(), data: makeDemo(), prefs: demoPrefs() }));
   const active = sample ? demo : store.state;
   // Google Sheet sync is layered on top: the change is saved here first, then queued for the Sheet.
-  // Sample data and device-only changes (limits, hide amounts, QR) never reach it.
+  // Sample data and device-only changes (limits, hide amounts) never reach it. QR codes go to it when its script knows them.
   const { sync, snap, queueAfterReplace } = useSheetSync({
     records: store.state.data,
     apply: (records) => store.dispatch(actions.replaceAll(records)),
+    qr: store.state.qr,
+    applyQr: (qr) => store.dispatch({ type: 'external', state: { qr } }),
     sample,
     blocked: store.state.dataBlocked,
   });
@@ -326,6 +328,7 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
           store.dispatch(action);
           setSample(false);
           queueAfterReplace(action);
+          parsed.qrCodes.forEach((q) => sync.putQr(q));
           setMonth(currentMonth);
           setFilters({ ...defaultFilters(), scope: 'all' });
           setPage('activity');
@@ -357,7 +360,7 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
     });
   };
 
-  // ---- Payment QR codes: kept on this device, the same in sample mode, never sent to the Sheet ----
+  // ---- Payment QR codes: kept on this device (the same in sample mode) and in the Sheet when its script knows them ----
   const codes = store.state.qr;
   const codesRef = useRef(codes);
   codesRef.current = codes;
@@ -373,6 +376,7 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
     const next = input.id && codes.some((c) => c.id === input.id) ? codes.map((c) => (c.id === input.id ? action.code : c)) : [...codes, action.code];
     if (!storable(next)) return 'This browser could not save the QR code. Storage may be full; try a smaller screenshot.';
     store.dispatch(action);
+    sync.putQr(action.code);
     setQrSheet(null);
     notify(input.id ? 'QR code updated' : 'QR code added', `${input.label} is one tap away.`);
     return '';
@@ -384,6 +388,7 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
         const index = codes.findIndex((c) => c.id === q.id);
         if (index < 0) return;
         store.dispatch(actions.delQr(q.id));
+        sync.delQr(q.id);
         setQrSheet(null);
         notify('QR code removed.', undefined, () => {
           const now = codesRef.current;
@@ -391,6 +396,7 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
           const next = [...now];
           next.splice(Math.min(index, next.length), 0, q);
           store.dispatch({ type: 'external', state: { qr: next } });
+          sync.putQr(q);
           notify('QR code restored.');
         });
       },
@@ -420,6 +426,7 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
       const m = mergeQr(codesRef.current, incoming);
       if (!storable(m.next)) throw new Error('Browser storage is full or blocked.');
       store.dispatch({ type: 'external', state: { qr: m.next } });
+      incoming.forEach((q) => sync.putQr(q));
       notify(qrImportNote(m.added, m.updated));
     } catch (err) {
       notify('Could not import QR codes: ' + (err as Error).message);
@@ -587,7 +594,7 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
       <CategorySheet open={catOpen} onClose={() => setCatOpen(false)} category={cat.key} scope={cat.scope} entries={entries} month={month} now={now} onEdit={categoryEdit} onActivity={categoryActivity} />
       <SyncSheet open={syncOpen} onClose={() => setSyncOpen(false)} sync={sync} snap={snap} blocked={store.state.dataBlocked} ask={askConfirm} notify={(t) => notify(t)} />
       <BugReportSheet open={bugOpen} onClose={() => setBugOpen(false)} />
-      <PaySheet open={qrSheet === 'pay'} onClose={() => setQrSheet(null)} codes={codes} onOpen={showQr} onEdit={showQrForm} onAdd={() => showQrForm(null)} />
+      <PaySheet open={qrSheet === 'pay'} onClose={() => setQrSheet(null)} codes={codes} where={qrWhere(snap.connected, snap.qr)} onOpen={showQr} onEdit={showQrForm} onAdd={() => showQrForm(null)} />
       <QrViewSheet open={qrSheet === 'view'} onClose={() => setQrSheet(null)} code={qrCode} onSave={(q) => { void saveQrImageNow(q); }} onLog={logOrder} onEdit={(q) => showQrForm(q.id)} />
       <QrFormSheet open={qrSheet === 'form'} onClose={() => setQrSheet(null)} code={qrCode} onSave={saveQr} onDelete={askDeleteQr} />
       <ConfirmSheet open={confirmOpen} confirm={confirm} onClose={() => setConfirmOpen(false)} />

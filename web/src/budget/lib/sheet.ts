@@ -1,19 +1,25 @@
-import { normalise } from './backup';
+import { cleanQrCodes, mergeQr, normalise } from './backup';
 import type { BudgetAction } from './store';
-import type { BudgetRecords, Entry, Fund } from './types';
+import type { BudgetRecords, Entry, Fund, QrCode } from './types';
 
 /**
  * Google Sheet sync, ported from KakiBudget's app.js (`api`, `queueOperation`, `flush`, `applyRemote`, connect and
  * disconnect). Framework-free: storage, fetch, the online check and the way records reach the app are all injected.
  *
- * The Google Sheet stays the source of truth. The Apps Script (`Code.gs`) is unchanged and understands:
- * list / put / del / putFund / delFund / replace. Every request carries the secret `key`; every answer is
- * `{ok, entries, funds}` or `{ok: false, error}`. Budgets, hide-amounts and QR codes are device-only and never sent.
+ * The Google Sheet stays the source of truth. The Apps Script (`Code.gs`) understands list / put / del / putFund /
+ * delFund / replace, and since KakiHome 2.2.0 also listQr / putQr / delQr (payment QR codes, `docs/apps-script/Code.gs`).
+ * Every request carries the secret `key`; every answer is `{ok, entries, funds}` or `{ok: false, error}`. An updated
+ * script adds `qr: {stamp}` to every answer; an older one has no `qr`, and QR codes then simply stay on the device.
+ * Budgets and preferences are device-only and never sent.
  */
 
 /** Same keys as KakiBudget, so values written by either app are understood by the other. */
 export const SYNC_KEY = 'house-spending-tracker.sync';
 export const QUEUE_KEY = 'house-spending-tracker.queue';
+/** KakiHome only: which QR list this device last took from the Sheet, and whether the Sheet's script knows QR codes. */
+export const QR_SYNC_KEY = 'kakibudget.qr-sync.v1';
+/** Largest image a QR code may have to be kept in the Sheet (Code.gs refuses bigger; it splits images over cells). */
+export const QR_SHEET_MAX = 1_000_000;
 export const TIMEOUT_MS = 20000;
 
 export type SheetConfig = { url: string; key: string };
@@ -25,9 +31,23 @@ export type SheetOp =
   | { action: 'del'; id: string }
   | { action: 'putFund'; fund: Fund }
   | { action: 'delFund'; id: string }
-  | { action: 'replace'; entries: Entry[]; funds: Fund[] };
+  | { action: 'replace'; entries: Entry[]; funds: Fund[] }
+  | { action: 'listQr' }
+  | { action: 'putQr'; code: QrCode }
+  | { action: 'delQr'; id: string };
 
-export type SheetResponse = { ok: true; entries: unknown[]; funds?: unknown[] };
+/** `qr` comes only from an updated Code.gs: the QR tab's fingerprint, and for putQr / delQr the one from before. */
+export type SheetResponse = { ok: true; entries: unknown[]; funds?: unknown[]; qr?: { stamp: string; prev?: string }; qrCodes?: unknown[] };
+
+/** Does the connected Sheet keep QR codes? 'unknown' until it has answered once. */
+export type QrSupport = 'unknown' | 'on' | 'old';
+
+const QR_ACTIONS = new Set(['listQr', 'putQr', 'delQr']);
+export const isQrOp = (op: { action: string }): boolean => QR_ACTIONS.has(op.action);
+/** A QR request the Sheet will never accept: an old script, or a code it refuses. Dropped instead of retried. */
+const permanentQrError = (msg: string): boolean => /^Unknown action|^Bad QR code/.test(msg);
+/** A code small and clean enough to keep in the Sheet. */
+export const qrSheetable = (q: QrCode): boolean => q.image.length <= QR_SHEET_MAX && cleanQrCodes([q]).length === 1;
 
 export type SyncKind = 'local' | 'idle' | 'ok' | 'busy' | 'warn';
 export type SyncStatus = { text: string; kind: SyncKind; detail: string };
@@ -74,7 +94,7 @@ export async function callSheet(fetchFn: FetchFn, body: SheetOp, conf: SheetConf
     if (!res.ok) throw new Error(`The Sheet returned HTTP ${res.status}. Check your deployment.`);
     let out: { ok?: unknown; error?: unknown; entries?: unknown } | null;
     try { out = await res.json(); } catch { throw new Error('That link did not return tracker data. Check your Apps Script deployment and access settings.'); }
-    if (!out || out.ok !== true) throw new Error((out?.error as string) || 'The Sheet could not complete this request.');
+    if (!out || out.ok !== true) throw new SheetError((out?.error as string) || 'The Sheet could not complete this request.');
     if (!Array.isArray(out.entries)) throw new Error('The Sheet response is missing its expenses list.');
     return out as SheetResponse;
   } catch (err) {
@@ -84,6 +104,9 @@ export async function callSheet(fetchFn: FetchFn, body: SheetOp, conf: SheetConf
     clearTimeout(timer);
   }
 }
+
+/** An `{ok: false, error}` answer from the script itself (as opposed to a network or HTTP failure). */
+export class SheetError extends Error {}
 
 /** Which Sheet request (if any) a store action produces. Device-only actions (limits, hide amounts, QR) give null. */
 export function opFromAction(a: BudgetAction): SheetOp | null {
@@ -116,6 +139,21 @@ export function readQueue(storage: Pick<Storage, 'getItem'> | null): SheetOp[] {
   } catch { return []; }
 }
 
+type QrSyncState = { stamp: string | null; support: QrSupport };
+const QR_FRESH: QrSyncState = { stamp: null, support: 'unknown' };
+
+/** What this device knows about the Sheet's QR codes. */
+export function readQrSync(storage: Pick<Storage, 'getItem'> | null): QrSyncState {
+  try {
+    const raw = storage?.getItem(QR_SYNC_KEY);
+    const v = raw == null ? null : JSON.parse(raw);
+    return {
+      stamp: typeof v?.stamp === 'string' ? v.stamp : null,
+      support: v?.support === 'on' || v?.support === 'old' ? v.support : 'unknown',
+    };
+  } catch { return { ...QR_FRESH }; }
+}
+
 const SAVED_HERE: SyncStatus = { text: 'Saved on this device', kind: 'local', detail: '' };
 const READY: SyncStatus = { text: 'Connection ready', kind: 'idle', detail: '' };
 
@@ -130,7 +168,7 @@ export type ConnectCheck =
   | { kind: 'choice'; conf: SheetConfig; remote: Remote; sheet: Counts; device: Counts; text: string };
 
 /** The Sheet's answer, cleaned the way app.js does (`normalise(remote, true)`). */
-export type Remote = BudgetRecords & { skipped: string[] };
+export type Remote = BudgetRecords & { skipped: string[]; qr?: SheetResponse['qr'] };
 
 export type SheetSyncOptions = {
   storage: KV | null;
@@ -143,15 +181,20 @@ export type SheetSyncOptions = {
   getRecords: () => BudgetRecords;
   /** Replace this device's expenses and funds with the Sheet's. Only called with records from the Sheet. */
   applyRecords: (records: BudgetRecords) => void;
+  /** The payment QR codes on this device (real ones, kept even in sample mode). */
+  getQr?: () => QrCode[];
+  /** Replace this device's QR codes with the Sheet's (must not queue anything). */
+  applyQr?: (codes: QrCode[]) => void;
   timeoutMs?: number;
 };
 
-export type SyncSnapshot = { connected: boolean; status: SyncStatus; waiting: number; syncing: boolean };
+export type SyncSnapshot = { connected: boolean; status: SyncStatus; waiting: number; syncing: boolean; qr: QrSupport };
 
 /** The sync engine. Subscribe with `subscribe` / `getSnapshot` (works with `useSyncExternalStore`). */
 export class SheetSync {
   private conf: SheetConfig | null;
   private queue: SheetOp[];
+  private qr: QrSyncState;
   private syncing = false;
   private status: SyncStatus;
   private snap: SyncSnapshot;
@@ -160,6 +203,7 @@ export class SheetSync {
   constructor(private o: SheetSyncOptions) {
     this.conf = readConfig(o.storage);
     this.queue = readQueue(o.storage);
+    this.qr = readQrSync(o.storage);
     this.status = this.conf ? READY : SAVED_HERE;
     this.snap = this.makeSnap();
   }
@@ -171,7 +215,7 @@ export class SheetSync {
   get waiting(): number { return this.queue.length; }
 
   private makeSnap(): SyncSnapshot {
-    return { connected: !!this.conf, status: this.status, waiting: this.queue.length, syncing: this.syncing };
+    return { connected: !!this.conf, status: this.status, waiting: this.queue.length, syncing: this.syncing, qr: this.qr.support };
   }
   private emit() {
     this.snap = this.makeSnap();
@@ -193,10 +237,28 @@ export class SheetSync {
     }
   }
 
-  /** Queue one request (a `replace` supersedes everything waiting) and start sending. No-op when not connected. */
+  private setQr(next: Partial<QrSyncState>) {
+    this.qr = { ...this.qr, ...next };
+    try { this.o.storage?.setItem(QR_SYNC_KEY, JSON.stringify(this.qr)); } catch { /* only costs one extra download */ }
+  }
+
+  /** The Sheet answered without `qr`: its script predates QR codes. They stay on this device; nothing QR is sent. */
+  private qrOld() {
+    this.queue = this.queue.filter((op) => !isQrOp(op));
+    this.saveQueue();
+    this.setQr({ stamp: null, support: 'old' });
+  }
+
+  /**
+   * Queue one request (a `replace` supersedes every expense and fund change waiting, not QR ones) and start sending.
+   * No-op when not connected. QR codes are real even in sample mode, so QR requests are queued then too (sent later).
+   */
   queueOperation(op: SheetOp): void {
-    if (!this.conf || this.o.disabled()) return;
-    if (op.action === 'replace') this.queue = [];
+    if (!this.conf) return;
+    const qrOp = isQrOp(op);
+    if (qrOp ? this.qr.support === 'old' : this.o.disabled()) return;
+    if (op.action === 'putQr' && !qrSheetable(op.code)) return;
+    if (op.action === 'replace') this.queue = this.queue.filter(isQrOp);
     this.queue.push(clone(op));
     this.saveQueue();
     this.emit();
@@ -208,6 +270,11 @@ export class SheetSync {
     const op = opFromAction(a);
     if (op) this.queueOperation(op);
   }
+
+  /** A QR code was added or changed on this device (also: imported, restored after undo). */
+  putQr(code: QrCode): void { this.queueOperation({ action: 'putQr', code }); }
+  /** A QR code was deleted on this device. */
+  delQr(id: string): void { this.queueOperation({ action: 'delQr', id }); }
 
   // ---- sending ----
   private applyRemote(remote: Remote) {
@@ -243,13 +310,37 @@ export class SheetSync {
         let out: SheetResponse | null = null;
         while (this.queue.length) {
           const op = this.queue[0];
-          out = await callSheet(this.o.fetch, op, conf, this.o.timeoutMs);
+          let res: SheetResponse | null = null;
+          try {
+            res = await callSheet(this.o.fetch, op, conf, this.o.timeoutMs);
+          } catch (err) {
+            // An old script, or a code it refuses: that QR request can never succeed, so it must not hold up the rest.
+            if (!(err instanceof SheetError) || !isQrOp(op) || !permanentQrError(err.message)) throw err;
+            if (this.conf !== conf) return;
+            if (/^Unknown action/.test(err.message)) this.qrOld();
+            else if (this.queue[0] === op) { this.queue.shift(); this.saveQueue(); }
+            this.emit();
+            continue;
+          }
           if (this.conf !== conf) return;
           if (this.queue[0] === op) { this.queue.shift(); this.saveQueue(); this.emit(); }
+          out = res;
+          this.noteQr(res, op);
         }
-        if (!out) out = await callSheet(this.o.fetch, { action: 'list' }, conf, this.o.timeoutMs);
-        if (this.conf !== conf) return;
+        if (!out) {
+          out = await callSheet(this.o.fetch, { action: 'list' }, conf, this.o.timeoutMs);
+          if (this.conf !== conf) return;
+          this.noteQr(out, { action: 'list' });
+        }
         if (this.queue.length) continue;
+        // The Sheet's QR codes changed since this device last took them: fetch them (only then: they are big).
+        if (this.qr.support === 'on' && out.qr && out.qr.stamp !== this.qr.stamp) {
+          const list = await callSheet(this.o.fetch, { action: 'listQr' }, conf, this.o.timeoutMs);
+          if (this.conf !== conf) return;
+          out = list;
+          if (this.queue.length) continue; // a change made meanwhile goes first; its answer says whether to look again
+          if (!this.takeQr(list)) continue; // codes only on this device were queued for upload: send them first
+        }
         this.applyRemote(normalise(out, true));
         break;
       }
@@ -262,6 +353,42 @@ export class SheetSync {
     }
   }
 
+  /** Learn from an answer whether the script keeps QR codes, and keep step with our own QR changes. */
+  private noteQr(res: SheetResponse, op: SheetOp) {
+    const qr = res.qr && typeof res.qr.stamp === 'string' ? res.qr : null;
+    if (!qr) { if (!isQrOp(op) && this.qr.support !== 'old') this.qrOld(); return; }
+    if (this.qr.support !== 'on') this.setQr({ support: 'on', stamp: null });
+    // Our own put / del on top of the list this device already has: the new list is ours, nothing to download.
+    if ((op.action === 'putQr' || op.action === 'delQr') && this.qr.stamp !== null && qr.prev === this.qr.stamp) this.setQr({ stamp: qr.stamp });
+  }
+
+  /**
+   * Take the Sheet's QR codes. The first time with this Sheet (or after its script was updated), codes that are only
+   * on this device are kept and queued for upload instead of being dropped; returns false when it queued any.
+   */
+  private takeQr(res: SheetResponse): boolean {
+    const stamp = res.qr?.stamp ?? null;
+    const remote = cleanQrCodes(Array.isArray(res.qrCodes) ? res.qrCodes : []);
+    const local = this.o.getQr?.() ?? [];
+    if (this.qr.stamp === null) {
+      const ids = new Set(remote.map((q) => q.id));
+      const mine = local.filter((q) => !ids.has(q.id) && qrSheetable(q));
+      const merged = mergeQr(local.filter((q) => !ids.has(q.id)), remote).next;
+      this.setQr({ stamp });
+      if (JSON.stringify(merged) !== JSON.stringify(local)) this.o.applyQr?.(merged);
+      if (mine.length) {
+        for (const code of mine) this.queue.push(clone({ action: 'putQr', code }));
+        this.saveQueue();
+        this.emit();
+        return false;
+      }
+      return true;
+    }
+    this.setQr({ stamp });
+    if (JSON.stringify(remote) !== JSON.stringify(local)) this.o.applyQr?.(remote);
+    return true;
+  }
+
   /** The browser went offline (app.js `offline` listener). */
   wentOffline(): void {
     if (this.conf) this.setStatus(this.queue.length ? this.waitingText() : 'Offline · saved locally', 'warn');
@@ -272,6 +399,7 @@ export class SheetSync {
     this.queue = readQueue(this.o.storage);
     if (only !== 'queue') {
       this.conf = readConfig(this.o.storage);
+      this.qr = readQrSync(this.o.storage);
       this.status = this.conf ? READY : SAVED_HERE;
     }
     this.emit();
@@ -284,7 +412,8 @@ export class SheetSync {
     const problem = configProblem(conf);
     if (problem) return { kind: 'error', message: problem };
     try {
-      const remote: Remote = normalise(await callSheet(this.o.fetch, { action: 'list' }, conf, this.o.timeoutMs), true);
+      const res = await callSheet(this.o.fetch, { action: 'list' }, conf, this.o.timeoutMs);
+      const remote: Remote = { ...normalise(res, true), qr: res.qr };
       const local = this.o.getRecords();
       const sheet = { entries: remote.entries.length, funds: remote.funds.length };
       const device = { entries: local.entries.length, funds: local.funds.length };
@@ -317,8 +446,11 @@ export class SheetSync {
       this.conf = { url: conf.url, key: conf.key };
       this.queue = [];
       this.saveQueue();
+      this.setQr({ ...QR_FRESH }); // QR codes are merged, not chosen: the next sync joins both lists
       if (keep === 'sheet' && remote) {
         this.applyRemote(remote);
+        // An updated script: join the QR lists now. An old one: QR codes stay here, and there is nothing to send.
+        if (remote.qr) void this.flush(); else this.qrOld();
       } else {
         this.setStatus('Connection ready', 'idle');
         const { entries, funds } = this.o.getRecords();
@@ -335,11 +467,13 @@ export class SheetSync {
     try {
       this.o.storage?.removeItem(SYNC_KEY);
       this.o.storage?.removeItem(QUEUE_KEY);
+      this.o.storage?.removeItem(QR_SYNC_KEY);
     } catch {
       return 'Could not update browser storage.';
     }
     this.conf = null;
     this.queue = [];
+    this.qr = { ...QR_FRESH };
     this.setStatus('Saved on this device', 'local');
     return null;
   }
@@ -355,7 +489,7 @@ export function statusLabel(snap: SyncSnapshot, sample: boolean): string {
 export function statusLong(snap: SyncSnapshot): string {
   return snap.connected
     ? snap.status.text + (snap.status.detail ? ' · ' + snap.status.detail : '')
-    : 'Your data is saved on this device. Connect your existing KakiBudget Apps Script to sync expenses and funds.';
+    : 'Your data is saved on this device. Connect your existing KakiBudget Apps Script to sync expenses, funds and QR codes.';
 }
 
 /** The More-page row sub-text (app.js `settingsSyncLabel`). */

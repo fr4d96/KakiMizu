@@ -1,13 +1,17 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { QUEUE_KEY, SYNC_KEY, SheetSync, type FetchFn, type KV, type SyncSnapshot } from './lib/sheet';
 import type { BudgetAction } from './lib/store';
-import type { BudgetRecords } from './lib/types';
+import type { BudgetRecords, QrCode } from './lib/types';
 
 type Options = {
   /** The records on this device (real data, not the sample). */
   records: BudgetRecords;
   /** Replace this device's expenses and funds with the Sheet's (must not queue anything). */
   apply: (records: BudgetRecords) => void;
+  /** This device's payment QR codes (real ones, also in sample mode). */
+  qr: QrCode[];
+  /** Replace this device's QR codes with the Sheet's (must not queue anything). */
+  applyQr: (codes: QrCode[]) => void;
   /** Sample mode: never queued, sent or pulled. */
   sample: boolean;
   /** Saved data could not be read: leave it alone, do not overwrite it from the Sheet. */
@@ -24,9 +28,9 @@ function safeStorage(): KV | null {
  * visible again; follows connection changes made in another tab. `fetch` and `navigator.onLine` are read when used, so
  * a test can stub `window.fetch` before the first request.
  */
-export function useSheetSync({ records, apply, sample, blocked }: Options): { sync: SheetSync; snap: SyncSnapshot; queueAfterReplace: (a: BudgetAction) => void } {
-  const live = useRef({ records, apply, sample, blocked });
-  live.current = { records, apply, sample, blocked };
+export function useSheetSync({ records, apply, qr, applyQr, sample, blocked }: Options): { sync: SheetSync; snap: SyncSnapshot; queueAfterReplace: (a: BudgetAction) => void } {
+  const live = useRef({ records, apply, qr, applyQr, sample, blocked });
+  live.current = { records, apply, qr, applyQr, sample, blocked };
 
   const ref = useRef<SheetSync | null>(null);
   if (!ref.current) {
@@ -38,6 +42,8 @@ export function useSheetSync({ records, apply, sample, blocked }: Options): { sy
       getRecords: () => live.current.records,
       // Skip a pull that changes nothing: no re-render, no write.
       applyRecords: (r) => { if (JSON.stringify(r) !== JSON.stringify(live.current.records)) live.current.apply(r); },
+      getQr: () => live.current.qr,
+      applyQr: (codes) => { live.current.applyQr(codes); },
     });
   }
   const sync = ref.current;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fitSize, MAX_QR_FILE_BYTES, qrFileName, qrFileParts, qrFormError, qrImageError, qrImportNote, qrInitials, qrSettingLabel } from './qr';
+import { fitSize, MAX_QR_FILE_BYTES, qrFileName, qrFileParts, qrFormError, qrImageError, qrImportNote, qrInitials, qrSettingLabel, qrWhere } from './qr';
 import { cleanQrCodes, mergeQr } from './backup';
 import { actions, budgetReducer, initialState } from './store';
 
@@ -59,5 +59,14 @@ describe('qr helpers', () => {
     expect(s.qr[0].label).toBe('Stall 2');
     s = budgetReducer(s, actions.delQr(id));
     expect(s.qr).toEqual([]);
+  });
+});
+
+describe('qrWhere', () => {
+  it('says where the codes are kept: here only, here and the Sheet, or here until the script is updated', () => {
+    expect(qrWhere(false, 'unknown')).toMatch(/^Saved on this device and in backups\. Connect your Google Sheet/);
+    expect(qrWhere(true, 'on')).toBe('Saved on this device and in your Google Sheet, so your other devices get them too.');
+    expect(qrWhere(true, 'unknown')).toMatch(/in your Google Sheet/);
+    expect(qrWhere(true, 'old')).toMatch(/^Saved on this device only: update the Apps Script/);
   });
 });

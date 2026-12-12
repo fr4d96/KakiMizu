@@ -1,0 +1,156 @@
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { SYNC_KEY, SheetSync, type FetchFn } from './sheet';
+import type { QrCode } from './types';
+
+// Runs the real Apps Script (`docs/apps-script/Code.gs`) against a pretend spreadsheet: no Google account, no network.
+// Cells behave like Google Sheets: at most 50,000 characters, and a leading apostrophe marks text (it is not stored).
+
+const SOURCE = readFileSync(new URL('../../../../docs/apps-script/Code.gs', import.meta.url), 'utf8');
+const KEY = 'secret';
+const CELL_MAX = 50000;
+
+class FakeSheet {
+  grid: string[][] = [];
+  constructor(public name: string) {}
+  getDataRange() { return { getValues: () => (this.grid.length ? this.grid.map((r) => [...r]) : [['']]) }; }
+  clearContents() { this.grid = []; }
+  getMaxRows() { return Math.max(this.grid.length, 1000); }
+  getMaxColumns() { return Math.max(0, ...this.grid.map((r) => r.length), 26); }
+  setFrozenRows() {}
+  getRange(row: number, col: number, rows: number, cols: number) {
+    return {
+      setNumberFormat: () => {},
+      setFontWeight: () => {},
+      setValues: (values: unknown[][]) => {
+        expect(values.length).toBe(rows);
+        values.forEach((line, r) => {
+          expect(line.length).toBe(cols);
+          line.forEach((v, c) => {
+            let s = String(v);
+            if (s.length > CELL_MAX) throw new Error(`Your input contains more than the maximum of ${CELL_MAX} characters in a single cell.`);
+            if (s.startsWith("'")) s = s.slice(1);
+            else if (/^[=+]/.test(s)) throw new Error('Formula written: ' + s.slice(0, 20));
+            const rr = row - 1 + r;
+            while (this.grid.length <= rr) this.grid.push([]);
+            this.grid[rr][col - 1 + c] = s;
+          });
+        });
+        const width = Math.max(...this.grid.map((l) => l.length));
+        this.grid.forEach((l) => { for (let i = 0; i < width; i++) if (l[i] === undefined) l[i] = ''; });
+      },
+    };
+  }
+}
+
+function load() {
+  const sheets = new Map<string, FakeSheet>();
+  const ss = {
+    getSheetByName: (n: string) => sheets.get(n) ?? null,
+    insertSheet: (n: string) => { const s = new FakeSheet(n); sheets.set(n, s); return s; },
+    getSpreadsheetTimeZone: () => 'Asia/Kuala_Lumpur',
+  };
+  let uuid = 0;
+  const g = {
+    SpreadsheetApp: { getActive: () => ss, flush: () => {}, getUi: () => { throw new Error('no UI'); } },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => KEY }) },
+    LockService: { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
+    ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (text: string) => ({ text, setMimeType() { return this; } }) },
+    Utilities: {
+      getUuid: () => `00000000-0000-0000-0000-${String(++uuid).padStart(12, '0')}`,
+      DigestAlgorithm: { MD5: 'md5' }, Charset: { UTF_8: 'utf8' },
+      computeDigest: (_a: string, text: string) => [...createHash('md5').update(text).digest()],
+      base64Encode: (bytes: number[]) => Buffer.from(bytes).toString('base64'),
+      formatDate: (d: Date) => d.toISOString().slice(0, 10),
+    },
+  };
+  const doPost = new Function(...Object.keys(g), SOURCE + '\nreturn doPost;')(...Object.values(g)) as (e: unknown) => { text: string };
+  const post = (body: Record<string, unknown>) => JSON.parse(doPost({ postData: { contents: JSON.stringify({ key: KEY, ...body }) } }).text);
+  return { post, sheets };
+}
+
+const img = (chars: number) => 'data:image/jpeg;base64,' + '+/AB'.repeat(Math.ceil(chars / 4)).slice(0, chars);
+
+describe('Code.gs', () => {
+  it('older actions answer as before, plus qr.stamp, and never make a QR tab', () => {
+    const { post, sheets } = load();
+    const put = post({ action: 'put', entry: { id: 'a', date: '2026-12-01', category: 'Grocery', description: 'milk', amount: 5, note: '' } });
+    expect(put).toEqual({ ok: true, entries: [{ id: 'a', date: '2026-12-01', category: 'Grocery', description: 'milk', amount: 5, note: '' }], funds: [], qr: { stamp: 'none' } });
+    expect(post({ action: 'putFund', fund: { id: 'f', description: 'Pay', amount: 100 } }).funds).toEqual([{ id: 'f', description: 'Pay', amount: 100 }]);
+    expect(post({ action: 'replace', entries: [], funds: [] })).toMatchObject({ ok: true, entries: [], funds: [] });
+    expect(post({ action: 'list' })).toEqual({ ok: true, entries: [], funds: [], qr: { stamp: 'none' } });
+    expect(post({ action: 'nope' })).toEqual({ ok: false, error: 'Unknown action: nope' });
+    expect(post({ action: 'list', key: 'wrong' })).toEqual({ ok: false, error: 'Wrong secret key' });
+    expect(sheets.has('QR codes')).toBe(false);
+  });
+
+  it('a real-size picture (95,375 characters) is split over cells under the limit and read back whole', () => {
+    const { post, sheets } = load();
+    const big = img(95375);
+    const r = post({ action: 'putQr', code: { id: 'q1', label: '=Auntie', note: '+60 12', image: big } });
+    expect(r).toMatchObject({ ok: true, entries: [], funds: [], qr: { prev: 'none' } });
+    expect(r.qr.stamp).not.toBe('none');
+    expect(r.qrCodes).toBeUndefined(); // pictures only come with listQr
+    const tab = sheets.get('QR codes')!.grid;
+    expect(tab[0]).toEqual(['id', 'label', 'note', 'updated', 'image', 'image2', 'image3']);
+    expect(tab[1].slice(4).every((c) => c.length <= CELL_MAX)).toBe(true);
+    const list = post({ action: 'listQr' });
+    expect(list.qr.stamp).toBe(r.qr.stamp);
+    expect(list.qrCodes).toHaveLength(1);
+    expect(list.qrCodes[0]).toMatchObject({ id: 'q1', label: '=Auntie', note: '+60 12', image: big });
+    expect(post({ action: 'list' }).qr.stamp).toBe(r.qr.stamp); // unchanged until the codes change
+  });
+
+  it('edit, delete and the stamps: prev is the stamp before the change', () => {
+    const { post, sheets } = load();
+    const a = post({ action: 'putQr', code: { id: 'q1', label: 'One', note: '', image: img(100000) } });
+    const b = post({ action: 'putQr', code: { id: 'q2', label: 'Two', note: '', image: img(200) } });
+    expect(b.qr.prev).toBe(a.qr.stamp);
+    const c = post({ action: 'putQr', code: { id: 'q1', label: 'One again', note: '', image: img(300) } });
+    expect(sheets.get('QR codes')!.grid[0]).toEqual(['id', 'label', 'note', 'updated', 'image']); // fewer cells needed now
+    const d = post({ action: 'delQr', id: 'q2' });
+    expect(d.qr.prev).toBe(c.qr.stamp);
+    expect(post({ action: 'listQr' }).qrCodes.map((q: { label: string }) => q.label)).toEqual(['One again']);
+    post({ action: 'delQr', id: 'q1' });
+    expect(post({ action: 'listQr' }).qrCodes).toEqual([]);
+  });
+
+  it('refuses bad codes with a "Bad QR code" error and changes nothing', () => {
+    const { post } = load();
+    expect(post({ action: 'putQr', code: { id: 'x', label: ' ', image: img(10) } })).toEqual({ ok: false, error: 'Bad QR code: give it a label.' });
+    expect(post({ action: 'putQr', code: { id: 'x', label: 'X', image: 'https://evil.example/x.png' } }).error).toMatch(/^Bad QR code/);
+    expect(post({ action: 'putQr', code: { id: 'x', label: 'X', image: img(1000001) } }).error).toMatch(/^Bad QR code/);
+    expect(post({ action: 'listQr' }).qrCodes).toEqual([]);
+  });
+});
+
+describe('the app against the real Code.gs', () => {
+  it('two phones: a code added on one reaches the other, a delete follows, expenses keep syncing', async () => {
+    const { post } = load();
+    const fetchFn: FetchFn = async (_url, init) => ({ ok: true, status: 200, json: async () => post(JSON.parse(String(init.body))) });
+    const phone = (qr: QrCode[]) => {
+      const mem = new Map([[SYNC_KEY, JSON.stringify({ url: 'https://script.google.com/macros/s/X/exec', key: KEY })]]);
+      const env = { qr, records: { entries: [], funds: [] } as never };
+      const sync = new SheetSync({
+        storage: { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => { mem.set(k, v); }, removeItem: (k) => { mem.delete(k); } },
+        fetch: fetchFn, isOnline: () => true, disabled: () => false,
+        getRecords: () => env.records, applyRecords: (r) => { env.records = r as never; },
+        getQr: () => env.qr, applyQr: (q) => { env.qr = q; },
+      });
+      return { sync, env };
+    };
+    const code: QrCode = { id: 'q1', label: 'Nasi lemak', note: 'before 9am', image: img(87867) };
+    const a = phone([code]);
+    await a.sync.flush(); // first sync: uploads the phone's code
+    const b = phone([]);
+    await b.sync.flush();
+    expect(b.env.qr).toEqual([code]);
+    a.env.qr = [];
+    a.sync.delQr('q1');
+    await new Promise((r) => setTimeout(r, 0));
+    await b.sync.flush();
+    expect(b.env.qr).toEqual([]);
+    expect(b.sync.getSnapshot()).toMatchObject({ qr: 'on', waiting: 0, status: { kind: 'ok' } });
+  });
+});

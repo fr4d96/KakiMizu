@@ -5,10 +5,10 @@ import { qrFormError, qrHint, qrImageError, qrInitials } from '../lib/qr';
 import type { QrCode } from '../lib/types';
 import { qrTone } from '../format';
 
-type PayProps = { open: boolean; onClose: () => void; codes: QrCode[]; onOpen: (id: string) => void; onEdit: (id: string) => void; onAdd: () => void };
+type PayProps = { open: boolean; onClose: () => void; codes: QrCode[]; /** Where the codes are kept (`qrWhere`). */ where: string; onOpen: (id: string) => void; onEdit: (id: string) => void; onAdd: () => void };
 
 /** "Pay a seller": every saved code, one tap to show it large (app.js `payDialog`). */
-export function PaySheet({ open, onClose, codes, onOpen, onEdit, onAdd }: PayProps) {
+export function PaySheet({ open, onClose, codes, where, onOpen, onEdit, onAdd }: PayProps) {
   return (
     <PanelSheet open={open} onClose={onClose} label="Payment QR codes">
       <section className="card panel b-entry">
@@ -38,7 +38,7 @@ export function PaySheet({ open, onClose, codes, onOpen, onEdit, onAdd }: PayPro
           </div>
         )}
         <button type="button" className="b-btn b-qr-add" onClick={onAdd}>＋ Add a QR code</button>
-        <p className="b-hint">Saved in this browser and included in backups. Not sent to your Google Sheet.</p>
+        <p className="b-hint">{where}</p>
       </section>
     </PanelSheet>
   );
