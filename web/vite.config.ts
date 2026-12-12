@@ -16,12 +16,6 @@ function deviceFrame(): Plugin {
         res.setHeader('cache-control', 'no-store');
         res.end(readFileSync(new URL('./dev/iphone-17.html', import.meta.url), 'utf8'));
       });
-      // Mockup of the KakiBudget game layer (static sample data). View framed: /dev/iphone-17?src=/dev/budget-game
-      server.middlewares.use('/dev/budget-game', (_req, res) => {
-        res.setHeader('content-type', 'text/html; charset=utf-8');
-        res.setHeader('cache-control', 'no-store');
-        res.end(readFileSync(new URL('./dev/budget-game.html', import.meta.url), 'utf8'));
-      });
     },
   };
 }
