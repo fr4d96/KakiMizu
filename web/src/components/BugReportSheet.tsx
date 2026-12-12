@@ -58,9 +58,9 @@ export function BugReportSheet({ open, onClose }: { open: boolean; onClose: () =
         <div className="panel-head">
           <h3>🐞 Report a bug</h3>
         </div>
-        <label htmlFor="bug-text" className="set-foot">What went wrong?</label>
-        <textarea id="bug-text" value={text} maxLength={2000} placeholder="What went wrong?" onChange={(e) => setText(e.target.value)} />
-        <p className="set-foot">{msg ?? 'Your app version and device info are added automatically.'}</p>
+        <label htmlFor="bug-text" className="bug-label">What went wrong?</label>
+        <textarea id="bug-text" value={text} maxLength={2000} placeholder="e.g. The orb didn’t fill after I tapped +5 sips" onChange={(e) => setText(e.target.value)} />
+        <p className="bug-note">{msg ?? 'Your app version and device info are added automatically.'}</p>
         <button className="primary" onClick={send} disabled={!text.trim()}>
           Send report
         </button>

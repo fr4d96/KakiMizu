@@ -116,4 +116,5 @@ Before the App Store build: check that "KakiHome" isn't taken there.
 ## Later (not step 1)
 
 - Tauri: check `fetch` to `script.google.com` from the native shell before the App Store build.
-- Step 2 game layer and step 3 evening reminder build on `budget/lib/totals.ts` ("logged today?").
+- **Step 2 game layer: shipped in 2.1.0 (2026-12-12), by the month** because entries are logged as `YYYY-MM`, often in one sitting: month run (coin jar + pace marker), 3 monthly quests behind a Quests button in the page row, a streak of months logged, "I've logged everything" per month, a report sheet with category zones and a year star map, and coins in Mizu's shop (one wallet, from `GAME_START` 2026-12). Logic in `budget/lib/game.ts`. Bill "bosses" were tried in a mockup and dropped: real bills don't come every month.
+- Step 3 evening reminder: not started.

@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<!--
+  DEV-ONLY MOCKUP: KakiBudget game layer (month run, quests, streak, month stars, zones).
+  Served by the dev server at /dev/budget-game (vite.config.ts, apply: 'serve'); never part of a build.
+  View it framed: http://localhost:5173/dev/iphone-17?src=/dev/budget-game
+  Static sample data. Nothing here reads or writes the real KakiBudget store or the Google Sheet.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>KakiBudget game mockup</title>
+<link rel="stylesheet" href="/node_modules/@fontsource/fredoka/latin-500.css" />
+<link rel="stylesheet" href="/node_modules/@fontsource/fredoka/latin-600.css" />
+<link rel="stylesheet" href="/node_modules/@fontsource/fredoka/latin-700.css" />
+<style>
+  :root {
+    --ink: #1b1653; --paper: #fff8e7; --paper-2: #f3e7c9; --sun: #ffd23f; --mint: #5ef2c2; --coral: #ff8f7d;
+    --muted: #5b5588; --green: #0f6e56; --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: 'Fredoka', ui-rounded, system-ui, sans-serif; color: #fff; overflow: hidden;
+    background:
+      radial-gradient(rgba(255,255,255,0.07) 1.5px, transparent 1.6px) 0 0 / 22px 22px,
+      radial-gradient(120% 80% at 50% 0%, #17906f 0%, #0f6e56 40%, #0a4d3d 100%) #0a4d3d;
+  }
+  button { font: inherit; border: 0; background: none; color: inherit; cursor: pointer; padding: 0; }
+
+  .app { height: 100%; display: flex; flex-direction: column; padding: calc(var(--sat) + 8px) 16px calc(var(--sab) + 14px); }
+
+  /* header */
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .title { font-size: 1.7rem; font-weight: 700; letter-spacing: 0.01em; display: flex; align-items: center; gap: 4px;
+    text-shadow: 0 3px 0 var(--ink), 2px 0 0 var(--ink), -2px 0 0 var(--ink), 0 -2px 0 var(--ink); min-height: 44px; }
+  .title small { font-size: 0.9rem; opacity: 0.9; }
+  .chips { display: flex; gap: 6px; }
+  .chip { height: 34px; padding: 0 10px; border-radius: 12px; background: var(--paper); color: var(--ink);
+    border: 2.5px solid var(--ink); box-shadow: 0 3px 0 var(--ink); font-weight: 700; font-size: 0.85rem;
+    display: inline-flex; align-items: center; gap: 4px; }
+  .chip.bump { animation: bump 0.45s var(--spring); }
+  @keyframes bump { 40% { transform: scale(1.25); } }
+
+  .nav { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
+  .nav button { min-height: 40px; border-radius: 12px; background: var(--paper); color: var(--ink); border: 2.5px solid var(--ink);
+    box-shadow: 0 3px 0 var(--ink); font-weight: 700; font-size: 0.85rem; }
+  .nav button.on { background: var(--sun); }
+
+  main { flex: 1 1 0; min-height: 0; overflow-y: auto; margin: 14px -16px 0; padding: 0 16px 14px; scrollbar-width: none; }
+  main::-webkit-scrollbar { display: none; }
+
+  .card { margin-top: 16px; padding: 14px; border-radius: 22px; background: var(--paper); color: var(--ink);
+    border: 3px solid var(--ink); box-shadow: 0 6px 0 var(--ink); }
+  main > .card:first-child { margin-top: 0; }
+  .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .card h2 { margin: 0; font-size: 1.05rem; }
+  .eyebrow { margin: 0; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; color: var(--muted); text-transform: uppercase; }
+  .sub { margin: 2px 0 0; font-size: 0.8rem; font-weight: 500; color: var(--muted); }
+  .pill { padding: 2px 9px; border-radius: 99px; background: var(--ink); color: var(--sun); font-weight: 700; font-size: 0.78rem; white-space: nowrap; }
+
+  /* month run */
+  .run { display: grid; grid-template-columns: 96px 1fr; gap: 10px; align-items: center; }
+  .jar { width: 96px; height: 104px; display: block; transition: transform 0.3s var(--spring); }
+  .jar-btn { position: relative; min-height: 44px; }
+  .jar-btn:active .jar { transform: scale(0.94); }
+  .bubble { position: relative; padding: 8px 10px; border-radius: 14px; background: #fff; border: 2.5px solid var(--ink);
+    font-size: 0.85rem; font-weight: 600; line-height: 1.25; }
+  .bubble::before { content: ''; position: absolute; left: -9px; top: 18px; width: 12px; height: 12px; background: #fff;
+    border-left: 2.5px solid var(--ink); border-bottom: 2.5px solid var(--ink); transform: rotate(45deg); }
+  .money { margin: 10px 0 0; font-size: 2.2rem; font-weight: 700; line-height: 1; }
+  .money .cur { font-size: 1rem; color: var(--muted); margin-right: 6px; }
+  .money .of { font-size: 1rem; color: var(--muted); font-weight: 600; }
+  .track { position: relative; height: 18px; margin-top: 26px; border: 2.5px solid var(--ink); border-radius: 99px; background: #fff; overflow: visible; }
+  .fill { height: 100%; border-radius: 99px; transition: width 0.6s var(--spring), background 0.3s; }
+  .fill.calm { background: linear-gradient(180deg, #7cf5cf, #22c495); }
+  .fill.close { background: linear-gradient(180deg, #ffe17a, #f5b70a); }
+  .fill.over { background: linear-gradient(180deg, #ffb0a2, #ff6f5a); }
+  .pace { position: absolute; top: -8px; bottom: -8px; width: 0; border-left: 3px dashed var(--ink); }
+  .pace span { position: absolute; top: -18px; left: -22px; width: 44px; text-align: center; font-size: 0.66rem; font-weight: 700; color: var(--ink); }
+  .scale { display: flex; justify-content: space-between; margin-top: 6px; font-size: 0.75rem; font-weight: 500; color: var(--muted); }
+  .hint { margin: 8px 0 0; font-size: 0.72rem; color: var(--muted); font-weight: 500; text-align: center; }
+
+
+  /* quests */
+  .quest { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 2px dashed rgba(27,22,83,0.15); font-size: 0.9rem; font-weight: 600; }
+  .quest:first-of-type { border-top: 0; }
+  .quest .ic { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--paper-2); border: 2px solid var(--ink); flex: none; }
+  .quest .tx { flex: 1; }
+  .quest .st { font-size: 0.78rem; font-weight: 700; color: var(--muted); }
+  .quest.done .ic { background: var(--mint); }
+  .quest.done .st { color: var(--green); }
+  .nospend { width: 100%; min-height: 46px; margin-top: 8px; border-radius: 14px; border: 2.5px solid var(--ink); background: #fff;
+    box-shadow: 0 4px 0 var(--ink); font-weight: 700; color: var(--ink); }
+  .nospend:active { transform: translateY(3px); box-shadow: 0 1px 0 var(--ink); }
+  .nospend:disabled { background: #d3f5e6; box-shadow: 0 2px 0 var(--ink); }
+
+  /* year map */
+  .year { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px 6px; margin-top: 10px; }
+  .mo { min-height: 56px; border-radius: 14px; border: 2px solid var(--ink); background: #fff; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 1px; }
+  .mo b { font-size: 0.72rem; }
+  .mo span { font-size: 0.72rem; letter-spacing: -1px; color: #f5b70a; -webkit-text-stroke: 0.6px var(--ink); }
+  .mo span .off { color: #e7dfca; }
+  .mo.now { background: var(--sun); box-shadow: 0 3px 0 var(--ink); }
+  .mo.future { opacity: 0.35; }
+  .legend { margin: 10px 0 0; font-size: 0.75rem; font-weight: 500; color: var(--muted); line-height: 1.5; }
+
+  /* zones */
+  .zone { display: grid; grid-template-columns: 30px 1fr auto; gap: 8px; align-items: center; padding: 6px 0; font-size: 0.85rem; font-weight: 600; }
+  .zbar { grid-column: 2 / 4; height: 10px; border: 2px solid var(--ink); border-radius: 99px; background: #fff; position: relative; overflow: visible; margin-top: -2px; }
+  .zbar i { display: block; height: 100%; border-radius: 99px; background: #3a9c82; }
+  .zbar i.hot { background: #ff6f5a; }
+  .zbar u { position: absolute; top: -5px; bottom: -5px; border-left: 2.5px solid var(--ink); }
+  .ztag { font-size: 0.72rem; font-weight: 700; padding: 1px 8px; border-radius: 99px; background: #d3f5e6; color: #0b5a47; }
+  .ztag.hot { background: #ffd9d2; color: #a02d18; }
+
+  .report-btn { display: block; width: 100%; min-height: 46px; margin-top: 16px; border-radius: 14px; background: var(--ink); color: var(--sun);
+    font-weight: 700; border: 2.5px solid var(--ink); box-shadow: 0 4px 0 rgba(0,0,0,0.35); }
+
+  /* add button (sits where the sip buttons sit, clear of the home indicator) */
+  .add { position: relative; margin-top: 10px; min-height: 64px; width: 100%; border-radius: 20px; display: flex; align-items: center; justify-content: center; gap: 8px;
+    background: linear-gradient(180deg, #ffe17a, #ffd23f); color: var(--ink); font-size: 1.15rem; font-weight: 700; border: 3px solid var(--ink);
+    box-shadow: inset 0 3px 0 rgba(255,255,255,0.5), 0 6px 0 var(--ink); }
+  .add:active { transform: translateY(6px); box-shadow: inset 0 3px 0 rgba(255,255,255,0.5), 0 0 0 var(--ink); }
+  .add .plus { font-size: 1.7rem; line-height: 1; }
+
+  /* floating rewards, confetti, toast */
+  .float { position: fixed; z-index: 30; pointer-events: none; font-weight: 700; color: var(--sun); font-size: 1.1rem;
+    text-shadow: 0 2px 0 var(--ink), 1.5px 0 0 var(--ink), -1.5px 0 0 var(--ink), 0 -1.5px 0 var(--ink); animation: rise 1.1s ease-out forwards; }
+  @keyframes rise { to { transform: translateY(-70px); opacity: 0; } }
+  .bit { position: fixed; z-index: 29; width: 8px; height: 12px; border-radius: 2px; pointer-events: none; }
+  .toast { position: fixed; left: 16px; right: 16px; top: calc(var(--sat) + 8px); z-index: 40; padding: 10px 14px; border-radius: 16px;
+    background: #fff; color: var(--ink); border: 3px solid var(--ink); box-shadow: 0 4px 0 var(--ink); font-weight: 700; font-size: 0.92rem;
+    animation: drop 0.4s var(--spring); }
+  @keyframes drop { from { transform: translateY(-120%); } }
+
+  /* sheet */
+  .scrim { position: fixed; inset: 0; z-index: 50; background: rgba(5, 30, 24, 0.55); display: none; align-items: flex-end; }
+  .scrim.open { display: flex; }
+  .sheet { width: 100%; max-height: 88%; overflow-y: auto; padding: 10px 18px calc(var(--sab) + 18px); border-radius: 26px 26px 0 0; background: #0c5a46;
+    border-top: 3px solid var(--ink); animation: up 0.35s var(--spring); }
+  @keyframes up { from { transform: translateY(100%); } }
+  .handle { width: 44px; height: 5px; border-radius: 9px; background: rgba(255,255,255,0.35); margin: 0 auto 12px; }
+  .sheet h3 { margin: 0 0 4px; font-size: 1.3rem; text-align: center; }
+  .sheet .lead { margin: 0 0 12px; text-align: center; color: #c8efe2; font-weight: 500; font-size: 0.9rem; }
+  .big-stars { text-align: center; font-size: 2.6rem; letter-spacing: 4px; color: #f5b70a; -webkit-text-stroke: 1.5px var(--ink); }
+  .big-stars .off { color: rgba(255,255,255,0.18); }
+  .crit { display: flex; gap: 10px; align-items: center; padding: 10px 12px; margin-top: 8px; border-radius: 14px; background: var(--paper); color: var(--ink);
+    border: 2.5px solid var(--ink); font-weight: 600; font-size: 0.9rem; }
+  .crit .ok { margin-left: auto; font-weight: 700; color: var(--green); }
+  .crit .no { margin-left: auto; font-weight: 700; color: #a02d18; }
+  .sheet-btn { width: 100%; min-height: 50px; margin-top: 14px; border-radius: 16px; background: var(--sun); color: var(--ink); font-weight: 700;
+    border: 3px solid var(--ink); box-shadow: 0 4px 0 var(--ink); font-size: 1rem; }
+  .sheet-btn.ghost { background: var(--paper); margin-top: 10px; }
+  .field { display: flex; justify-content: space-between; padding: 12px; margin-top: 8px; border-radius: 14px; background: var(--paper); color: var(--ink);
+    border: 2.5px solid var(--ink); font-weight: 600; }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <button class="title" aria-label="Switch home">KakiBudget <small>▾</small></button>
+    <div class="chips">
+      <span class="chip" id="streak" title="Months logged in a row">🔥 <b id="streakN">7</b>&nbsp;mo</span>
+      <span class="chip" id="coins" title="Coins (shared with KakiMizu)">🪙 <b id="coinN">128</b></span>
+    </div>
+  </header>
+  <nav class="nav">
+    <button class="on">Home</button><button>Activity</button><button>Plan</button><button>More</button>
+  </nav>
+
+  <main>
+    <!-- 1. Month run -->
+    <section class="card">
+      <div class="head">
+        <div><p class="eyebrow">December run · day 12 of 31</p></div>
+        <span class="pill" id="runPill">On pace</span>
+      </div>
+      <div class="run" style="margin-top:8px">
+        <button class="jar-btn" id="jarBtn" aria-label="Change mood (mockup)">
+          <svg class="jar" id="jar" viewBox="0 0 96 104" aria-hidden="true"></svg>
+        </button>
+        <div class="bubble" id="bubble"></div>
+      </div>
+      <p class="money"><span class="cur">RM</span><span id="spent">1,284</span> <span class="of">/ 4,000</span></p>
+      <div class="track">
+        <div class="fill calm" id="fill" style="width:32%"></div>
+        <div class="pace" style="left:38.7%"><span>pace</span></div>
+      </div>
+      <div class="scale"><span>RM 0</span><span id="room">RM 2,716 left · ~RM 143/day</span></div>
+      <p class="hint">Mockup: tap the jar to see the other moods</p>
+    </section>
+
+
+    <!-- 2. Monthly quests (data is logged by month, often in one go) -->
+    <section class="card">
+      <div class="head"><div><h2>December quests</h2><p class="sub">19 days left · +5 🪙 each</p></div><span class="pill" id="qPill">1/3</span></div>
+      <div class="quest done" id="qLog"><span class="ic">✍️</span><span class="tx">Log December's spending</span><span class="st">Done</span></div>
+      <div class="quest" id="qNote" data-n="1"><span class="ic">📝</span><span class="tx">Add notes to 3 expenses</span><span class="st">1/3</span></div>
+      <div class="quest" id="qPace"><span class="ic">💰</span><span class="tx">Finish December under your limit</span><span class="st">On track</span></div>
+      <button class="nospend" id="closeMonth">✅ I've logged everything for December</button>
+      <p class="hint">🔥 7 months logged in a row. Log something in January to make it 8.</p>
+    </section>
+
+    <!-- 3. Year map -->
+    <section class="card">
+      <div class="head"><h2>2026 map</h2><span class="pill">24 ★</span></div>
+      <div class="year" id="year"></div>
+      <p class="legend">★ month logged · ★★ under your limit · ★★★ under your limit and every category zone defended</p>
+    </section>
+
+    <!-- 4. Zones -->
+    <section class="card">
+      <div class="head"><div><h2>Category zones</h2><p class="sub">The line is your 3-month average</p></div></div>
+      <div id="zones"></div>
+    </section>
+
+    <button class="report-btn" id="reportBtn">Preview the month-end report ✨</button>
+  </main>
+
+  <button class="add" id="add"><span class="plus">＋</span> Add expense</button>
+</div>
+
+<div class="scrim" id="scrim">
+  <div class="sheet" id="sheet"></div>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const fmt = (n) => n.toLocaleString('en-MY');
+  let coins = 128, streak = 7;
+
+  /* ---------- mascot ---------- */
+  const MOODS = {
+    calm:  { pill: 'On pace', spent: 1284, fill: 32, cls: 'calm', room: 'RM 2,716 left · ~RM 143/day',
+             say: 'Nice! You’re <b>RM 264 under pace</b>. Keep it up!' },
+    close: { pill: 'Close', spent: 1650, fill: 41, cls: 'close', room: 'RM 2,350 left · ~RM 124/day',
+             say: 'Hmm, <b>RM 102 over pace</b>. A couple of quiet days and we’re back.' },
+    over:  { pill: 'Over limit', spent: 4180, fill: 100, cls: 'over', room: 'RM 180 over the limit',
+             say: 'Over by <b>RM 180</b>. Keep logging anyway: that still earns your first ★.' },
+  };
+  const order = ['calm', 'close', 'over'];
+  let mood = 'calm';
+
+  function jarSvg(m) {
+    const coinsY = m === 'over' ? 30 : m === 'close' ? 48 : 60;
+    const mouth = m === 'calm' ? '<path d="M40 74 q8 8 16 0" stroke="#1b1653" stroke-width="3" fill="none" stroke-linecap="round"/>'
+      : m === 'close' ? '<path d="M40 77 h16" stroke="#1b1653" stroke-width="3" stroke-linecap="round"/>'
+      : '<ellipse cx="48" cy="77" rx="5" ry="6" fill="#1b1653"/>';
+    const eyes = m === 'over'
+      ? '<path d="M33 60 l8 6 M41 60 l-8 6 M55 60 l8 6 M63 60 l-8 6" stroke="#1b1653" stroke-width="3" stroke-linecap="round"/>'
+      : '<circle cx="37" cy="63" r="4" fill="#1b1653"/><circle cx="59" cy="63" r="4" fill="#1b1653"/><circle cx="38.5" cy="61.5" r="1.3" fill="#fff"/><circle cx="60.5" cy="61.5" r="1.3" fill="#fff"/>';
+    const sweat = m !== 'calm' ? '<path d="M72 40 q5 8 0 12 q-5 -4 0 -12z" fill="#7fd8ff" stroke="#1b1653" stroke-width="2"/>' : '';
+    const sparkle = m === 'calm' ? '<path d="M80 18 l2 6 6 2 -6 2 -2 6 -2 -6 -6 -2 6 -2z" fill="#ffd23f" stroke="#1b1653" stroke-width="1.5"/>' : '';
+    let stack = '';
+    for (let y = 96; y > coinsY; y -= 8) stack += `<ellipse cx="${46 + ((y / 8) % 2) * 4}" cy="${y}" rx="20" ry="5" fill="#ffd23f" stroke="#1b1653" stroke-width="2"/>`;
+    return `
+      <rect x="30" y="6" width="36" height="12" rx="4" fill="#3a9c82" stroke="#1b1653" stroke-width="3"/>
+      <path d="M24 22 q-4 0 -4 8 v62 q0 8 8 8 h40 q8 0 8 -8 v-62 q0 -8 -4 -8z" fill="#e9fbf4" stroke="#1b1653" stroke-width="3"/>
+      <clipPath id="jc"><path d="M24 22 q-4 0 -4 8 v62 q0 8 8 8 h40 q8 0 8 -8 v-62 q0 -8 -4 -8z"/></clipPath>
+      <g clip-path="url(#jc)">${stack}</g>
+      ${m === 'over' ? '' : ''}
+      ${eyes}${mouth}
+      <circle cx="28" cy="72" r="4" fill="#ff9db8" opacity="0.7"/><circle cx="68" cy="72" r="4" fill="#ff9db8" opacity="0.7"/>
+      ${sweat}${sparkle}`;
+  }
+  function setMood(m) {
+    mood = m; const d = MOODS[m];
+    $('jar').innerHTML = jarSvg(m);
+    $('bubble').innerHTML = d.say;
+    $('runPill').textContent = d.pill;
+    $('spent').textContent = fmt(d.spent);
+    $('fill').className = 'fill ' + d.cls;
+    $('fill').style.width = d.fill + '%';
+    $('room').textContent = d.room;
+  }
+  $('jarBtn').onclick = () => setMood(order[(order.indexOf(mood) + 1) % 3]);
+
+  setMood('calm');
+
+  /* ---------- quests, streak ---------- */
+  /* Streak = months in a row with at least one entry (month-only dates count). Quests are per month. */
+  function done(id) {
+    const q = $(id); if (q.classList.contains('done')) return;
+    q.classList.add('done'); q.querySelector('.st').textContent = 'Done';
+    $('qPill').textContent = `${document.querySelectorAll('.quest.done').length}/3`;
+    const r = q.getBoundingClientRect(); reward(r.right - 40, r.top, 5);
+  }
+  function addNote() {
+    const q = $('qNote'); const n = Math.min(3, +q.dataset.n + 1); q.dataset.n = n;
+    if (n >= 3) done('qNote'); else q.querySelector('.st').textContent = `${n}/3`;
+  }
+  $('closeMonth').onclick = (e) => {
+    e.currentTarget.disabled = true; e.currentTarget.textContent = '✅ December logged · report on 1 Jan';
+    const r = e.currentTarget.getBoundingClientRect(); reward(r.left + r.width / 2, r.top, 10);
+    toast('December wrapped up. Your report comes on 1 January ✨');
+  };
+  $('add').onclick = () => {
+    openSheet(`
+      <h3>Add expense</h3>
+      <p class="lead">Same sheet as now, plus the reward when you save</p>
+      <div class="field"><span>Amount</span><span>RM 12.50</span></div>
+      <div class="field"><span>Category</span><span>Food ordering</span></div>
+      <div class="field"><span>Note</span><span>Lunch with Mum</span></div>
+      <div class="field"><span>Month</span><span>December 2026</span></div>
+      <button class="sheet-btn" id="save">Save</button>`);
+    $('save').onclick = () => {
+      closeSheet();
+      setTimeout(() => {
+        const r = $('add').getBoundingClientRect();
+        reward(r.left + r.width / 2, r.top, 2, '+2 🪙 logged');
+        addNote();
+      }, 250);
+    };
+  };
+
+  /* ---------- year map ---------- */
+  const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const STARS = [2, 3, 1, 2, 3, 3, 2, 1, 2, 3, 2, null];
+  $('year').innerHTML = MONTHS.map((m, i) => {
+    const s = STARS[i];
+    const stars = s == null ? '<span>…</span>' : `<span>${'★'.repeat(s)}<span class="off">${'★'.repeat(3 - s)}</span></span>`;
+    return `<div class="mo ${i === 11 ? 'now' : ''}"><b>${m}</b>${stars}</div>`;
+  }).join('');
+
+  /* ---------- zones ---------- */
+  const ZONES = [
+    { ic: '🛒', name: 'Grocery', pct: 62, avg: 80, tag: 'Defended 🛡' },
+    { ic: '🍜', name: 'Food ordering', pct: 88, avg: 70, tag: 'Under attack', hot: true },
+    { ic: '🚗', name: 'Transport', pct: 40, avg: 75, tag: 'Defended 🛡' },
+    { ic: '🏠', name: '家用', pct: 55, avg: 78, tag: 'Defended 🛡' },
+  ];
+  $('zones').innerHTML = ZONES.map((z) => `
+    <div class="zone"><span>${z.ic}</span><span>${z.name}</span><span class="ztag ${z.hot ? 'hot' : ''}">${z.tag}</span>
+      <span></span><span class="zbar"><i class="${z.hot ? 'hot' : ''}" style="width:${z.pct}%"></i><u style="left:${z.avg}%"></u></span></div>`).join('');
+
+  /* ---------- month-end report ---------- */
+  $('reportBtn').onclick = () => {
+    const s = 2;
+    openSheet(`
+      <h3>November report</h3>
+      <p class="lead">Shown on the 1st, when the run ends</p>
+      <div class="big-stars">${'★'.repeat(s)}<span class="off">${'★'.repeat(3 - s)}</span></div>
+      <div class="crit">✍️ November logged: 9 entries <span class="ok">★</span></div>
+      <div class="crit">💰 RM 3,612 of RM 4,000 <span class="ok">★</span></div>
+      <div class="crit">🛡 Zones defended 3/4 <span class="no">Food ordering</span></div>
+      <div class="crit">📜 Quests cleared 3/3 <span class="ok">+15 🪙</span></div>
+      <div class="crit">🔥 Streak <span class="ok">7 months</span></div>
+      <button class="sheet-btn" id="claim">Claim and start December</button>`);
+    $('claim').onclick = () => { closeSheet(); setTimeout(() => { confetti(innerWidth / 2, innerHeight / 3); reward(innerWidth / 2 - 30, innerHeight / 3, 30); }, 250); };
+  };
+
+  /* ---------- effects ---------- */
+  function reward(x, y, n, label) {
+    coins += n; $('coinN').textContent = coins;
+    const c = $('coins'); c.classList.remove('bump'); void c.offsetWidth; c.classList.add('bump');
+    const f = document.createElement('div'); f.className = 'float'; f.textContent = label || `+${n} 🪙`;
+    f.style.left = x - 30 + 'px'; f.style.top = y - 10 + 'px';
+    document.body.appendChild(f); setTimeout(() => f.remove(), 1200);
+  }
+  function confetti(x, y) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const colors = ['#ffd23f', '#5ef2c2', '#ff8f7d', '#ff6fae', '#7fd8ff'];
+    for (let i = 0; i < 36; i++) {
+      const b = document.createElement('div'); b.className = 'bit';
+      b.style.background = colors[i % colors.length]; b.style.left = x + 'px'; b.style.top = y + 'px';
+      document.body.appendChild(b);
+      const a = Math.random() * Math.PI * 2, d = 60 + Math.random() * 90;
+      b.animate([{ transform: 'translate(0,0) rotate(0)', opacity: 1 },
+        { transform: `translate(${Math.cos(a) * d}px, ${Math.sin(a) * d + 80}px) rotate(${Math.random() * 720}deg)`, opacity: 0 }],
+        { duration: 900 + Math.random() * 400, easing: 'cubic-bezier(.2,.7,.4,1)' }).onfinish = () => b.remove();
+    }
+  }
+  let toastT;
+  function toast(msg) {
+    document.querySelectorAll('.toast').forEach((t) => t.remove());
+    const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
+    document.body.appendChild(t); clearTimeout(toastT); toastT = setTimeout(() => t.remove(), 2600);
+  }
+  function openSheet(html) { $('sheet').innerHTML = '<div class="handle"></div>' + html; $('scrim').classList.add('open'); }
+  function closeSheet() { $('scrim').classList.remove('open'); }
+  $('scrim').onclick = (e) => { if (e.target === $('scrim')) closeSheet(); };
+</script>
+</body>
+</html>

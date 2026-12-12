@@ -5,6 +5,8 @@ import { averageDays, budgetFor, budgetProgress, compareToLastMonth, monthEntrie
 import type { Entry, Prefs } from '../lib/types';
 import { money, rm } from '../format';
 import { entryRows } from './EntryGroups';
+import { monthRun, moodLine } from '../lib/game';
+import { ReportBanner, RunRow } from './GameCards';
 
 type Props = {
   entries: Entry[];
@@ -17,13 +19,19 @@ type Props = {
   onSeeAll: () => void;
   /** Open the monthly limit sheet (set or change). */
   onPlan: () => void;
+  /** Game layer (see lib/game.ts). Quests live behind the Quests button in the page row. */
+  game: {
+    /** Last month, when its report is waiting to be opened. */
+    report: string | null;
+    onOpen: (month: string) => void;
+  };
 };
 
 const PAGE = 40;
 const Amt = ({ children }: { children: ReactNode }) => <span className="sensitive">{children}</span>;
 
 /** KakiBudget's Home: a compact month summary, then the month's expenses by day. */
-export function HomeView({ entries, prefs, month, now, onMonth, onEdit, onAdd, onSeeAll, onPlan }: Props) {
+export function HomeView({ entries, prefs, month, now, onMonth, onEdit, onAdd, onSeeAll, onPlan, game }: Props) {
   const [limit, setLimit] = useState(PAGE);
   useEffect(() => { setLimit(PAGE); }, [month]);
   const currentMonth = monthKeyOf(now);
@@ -36,6 +44,8 @@ export function HomeView({ entries, prefs, month, now, onMonth, onEdit, onAdd, o
   const avg = total / days;
   const monthLabel = month === currentMonth ? 'This month' : monthName(month, true);
   const rows = entryRows(history.slice(0, limit), true, now, onEdit);
+  const run = useMemo(() => monthRun(entries, prefs, month, now), [entries, prefs, month, now]);
+
 
   return (
     <div className="b-home">
@@ -52,7 +62,10 @@ export function HomeView({ entries, prefs, month, now, onMonth, onEdit, onAdd, o
         </button>
       </div>
 
+      {game.report && <ReportBanner month={game.report} onOpen={() => game.onOpen(game.report!)} />}
+
       <section className="b-card b-mini-sum" aria-label="Month summary">
+        {run && <RunRow run={run} line={moodLine(run, rm)} />}
         <div className="b-mini-top">
           <p className="b-money sensitive"><span className="b-cur">RM</span>{money(total)}</p>
           {cmp.deltaPct !== null && (
@@ -67,7 +80,8 @@ export function HomeView({ entries, prefs, month, now, onMonth, onEdit, onAdd, o
         {progress ? (
           <div className="b-budget">
             <div className="b-track" role="progressbar" aria-label="Monthly budget used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round(progress.pct))} aria-valuetext={`${Math.round(progress.pct)} percent of monthly budget used`}>
-              <div className={`b-fill${progress.over ? ' over' : ''}`} style={{ width: `${Math.min(100, progress.pct)}%` }} />
+              <div className={`b-fill${progress.over ? ' over' : run?.mood === 'close' ? ' close' : ''}`} style={{ width: `${Math.min(100, progress.pct)}%` }} />
+              {run && !run.finished && <span className="g-pace" style={{ left: `${(run.pace / run.limit) * 100}%` }} title="Pace: where spending would be if spread evenly over the month" />}
             </div>
             <div className="b-budget-scale">
               <span><b><Amt>{rm(Math.abs(progress.left))}</Amt></b> {progress.left >= 0 ? 'left to spend' : 'over your plan'}</span>

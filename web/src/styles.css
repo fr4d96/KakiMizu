@@ -777,7 +777,9 @@ html, body { position: fixed; inset: 0; overflow: hidden; overscroll-behavior: n
   width: 100%; min-height: 140px; resize: vertical; padding: 12px; border-radius: 14px; font: inherit; font-size: 16px;
   color: var(--ink); background: var(--paper); border: 3px solid var(--ink);
 }
-.bug-sheet .set-foot { margin-top: 8px; }
+.bug-sheet .bug-label { display: block; margin: 0 2px 6px; font-weight: 900; font-size: 0.95rem; color: var(--ink); }
+.bug-sheet .bug-note { margin: 8px 2px 12px; font-size: 0.8rem; font-weight: 700; line-height: 1.4; color: #4f4a85; }
+.bug-sheet textarea::placeholder { color: #6d679e; opacity: 1; }
 .bug-sheet .primary { width: 100%; }
 .hud-row b em { font-style: normal; font-weight: 800; color: var(--muted); }
 

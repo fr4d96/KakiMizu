@@ -5,6 +5,9 @@
 .title-chev { flex: none; margin-left: 2px; color: #fff; filter: drop-shadow(0 2px 0 var(--ink)); transition: transform 0.25s var(--spring); }
 .title-chev.up { transform: rotate(180deg); }
 .app-title .budget { color: var(--mint); }
+/* KakiBudget is two letters longer than KakiMizu: a smaller title so it clears the three header buttons. */
+.budget-app .app-title { font-size: 1.5rem; }
+.budget-app .title-btn { min-height: 44px; }
 .app-title .swap-in { animation: title-swap-in 0.5s var(--spring) both; animation-delay: calc((var(--i) - 4) * 0.05s); }
 @keyframes title-swap-in { from { opacity: 0; transform: translateY(14px) scale(0.6); } }
 

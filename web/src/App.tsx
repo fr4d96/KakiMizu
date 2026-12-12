@@ -55,7 +55,8 @@ type Toast = { id: number; badge: Badge };
 /** What the shell passes in: the title is the home switcher. */
 export type TitleMenuProps = { budgetSummary: string; onPick: (home: HomeName) => void; swapped: boolean };
 
-export default function App({ titleMenu }: { titleMenu?: TitleMenuProps }) {
+/** `budgetCoins`: coins earned in KakiBudget. KakiHome has one wallet, so they're spent in this shop too. */
+export default function App({ titleMenu, budgetCoins = 0 }: { titleMenu?: TitleMenuProps; budgetCoins?: number }) {
   const [state, dispatch] = useStore();
   const [today, setToday] = useState(dayKey());
   const [now, setNow] = useState(() => new Date()); // ticks so the pet reacts as you fall behind
@@ -128,7 +129,8 @@ export default function App({ titleMenu }: { titleMenu?: TitleMenuProps }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `today` re-runs it at midnight
   const prog = useMemo(() => progressFor(state), [state.entries, goal, today]);
   const { xp, level: lv, badges } = prog;
-  const coins = balance(prog.earned, s.shop);
+  const earned = prog.earned + budgetCoins;
+  const coins = balance(earned, s.shop);
   const unlocked = badges.filter((b) => b.unlocked).map((b) => b.id).join(',');
   const quests = questsFor(state, today);
   const questsDone = quests.filter((q) => q.done).length;
@@ -654,7 +656,7 @@ export default function App({ titleMenu }: { titleMenu?: TitleMenuProps }) {
         pet={s.pet}
         name={name}
         level={lv.level}
-        earned={prog.earned}
+        earned={earned}
         onChange={(shop) => changeSettings({ shop })}
       />
       <AchievementsSheet open={achOpen} onClose={() => setAchOpen(false)} badges={badges} coins={coins} />

@@ -1,3 +1,4 @@
+import { closedMonths } from './game';
 import { dayKeyOf, daysInMonth, monthKeyOf, pad, shiftMonth, validDate } from './dates';
 import { emptyPrefs, type BudgetRecords, type Entry, type Fund, type Prefs, type QrCode } from './types';
 import { MAX_AMOUNT, round, uid } from './util';
@@ -146,7 +147,7 @@ export type BackupFile = {
   sample: boolean;
   entries: Entry[];
   funds: Fund[];
-  preferences: { defaultBudget: number | null; budgets: Record<string, number | null> };
+  preferences: { defaultBudget: number | null; budgets: Record<string, number | null>; gameClosed?: string[] };
   qrCodes: QrCode[];
 };
 
@@ -155,7 +156,7 @@ export function buildBackup(data: BudgetRecords, prefs: Prefs, qrCodes: QrCode[]
   return {
     app: 'kakibudget', version: 2, exported: now.toISOString(), sample,
     entries: data.entries, funds: data.funds,
-    preferences: { defaultBudget: prefs.defaultBudget, budgets: prefs.budgets },
+    preferences: { defaultBudget: prefs.defaultBudget, budgets: prefs.budgets, ...(closedMonths(prefs).length ? { gameClosed: closedMonths(prefs) } : {}) },
     qrCodes,
   };
 }

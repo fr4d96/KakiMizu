@@ -34,6 +34,7 @@ export default function Shell() {
   // Decided once, at startup, before App can write `mizu.v1`. A pay deep link skips the chooser.
   const [firstRun, setFirstRun] = useState(() => isFirstRun() && !/^#\/?(budget\/)?pay$/.test(location.hash));
   const [budgetSummary, setBudgetSummary] = useState('');
+  const [budgetCoins, setBudgetCoins] = useState(0);
 
   // Page colours: a green page and status bar on the budget home, restored on water.
   useEffect(() => {
@@ -55,7 +56,11 @@ export default function Shell() {
   useEffect(() => {
     if (view !== 'mizu') return;
     let alive = true;
-    void import('./budget/summary').then((m) => alive && setBudgetSummary(m.budgetSummary()));
+    void import('./budget/summary').then((m) => {
+      if (!alive) return;
+      setBudgetSummary(m.budgetSummary());
+      setBudgetCoins(m.budgetCoins()); // KakiBudget's coins join the shop wallet
+    });
     return () => {
       alive = false;
     };
@@ -93,5 +98,5 @@ export default function Shell() {
       </Suspense>
     );
   }
-  return <App titleMenu={{ budgetSummary, onPick: pick, swapped }} />;
+  return <App titleMenu={{ budgetSummary, onPick: pick, swapped }} budgetCoins={budgetCoins} />;
 }

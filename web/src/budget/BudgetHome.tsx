@@ -16,6 +16,13 @@ import { FundSheet } from './components/FundSheet';
 import { CategorySheet } from './components/CategorySheet';
 import { ConfirmSheet, type Confirm } from './components/ConfirmSheet';
 import { SyncSheet } from './components/SyncSheet';
+import { GameSheet } from './components/GameSheet';
+import { CLOSE_COINS, closedMonths, coinsEarned, pendingReport, quests as monthQuests, streak as monthStreak } from './lib/game';
+import { QuestsCard } from './components/GameCards';
+import { PanelSheet } from '../components/PanelSheet';
+import { walletCoins } from './wallet';
+import { playSfx } from '../lib/sound';
+import { Confetti } from '../components/Confetti';
 import { useSheetSync } from './useSheetSync';
 import { moreLabel, readConfig, readQueue, statusLabel } from './lib/sheet';
 import { limitPatch, removeLimitPatch, type CategoryScope } from './lib/plan';
@@ -23,7 +30,7 @@ import { rm } from './format';
 import { backupFileName, backupText, buildBackup, buildQrExport, cleanQrCodes, csvFileName, demoPrefs, makeDemo, MAX_BACKUP_BYTES, mergeQr, parseBackup, prefsAfterImport, qrFileNameExport, toCsv } from './lib/backup';
 import { IMPORT_DONE, IMPORT_TITLE, RESET_DONE, RESET_SAMPLE, RESET_SAMPLE_DONE, backupDoneText, deleteFundMessage, importFailed, importIsDestructive, importMessage, isPayHash, motionLabel, motionOn, resetReal, startsInSample, welcomeBack } from './lib/more';
 import { MAX_QR_FILE_BYTES, qrImportNote } from './lib/qr';
-import { dayKeyOf, monthKeyOf, monthOf } from './lib/dates';
+import { dayKeyOf, daysInMonth, monthKeyOf, monthName, monthOf } from './lib/dates';
 import { defaultFilters, type ActivityFilters } from './lib/activity';
 import { SAVE_FAILED, actions, budgetReducer, type BudgetAction, initialState, tryWriteRecords, useBudgetStore, type EntryInput, type FundInput } from './lib/store';
 import { budgetFor, categoryOptions, monthTotal } from './lib/totals';
@@ -101,6 +108,11 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
   const [prefill, setPrefill] = useState<{ category: string; description: string } | null>(null);
   const [systemReduced, setSystemReduced] = useState(() => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [gameOpen, setGameOpen] = useState(false);
+  const [questsOpen, setQuestsOpen] = useState(false);
+  const [gameMonth, setGameMonth] = useState(currentMonth);
+  const [coinPop, setCoinPop] = useState<{ id: number; n: number } | null>(null);
+  const [confetti, setConfetti] = useState(0);
   const toastTimer = useRef(0);
   const sampleRef = useRef(sample);
   sampleRef.current = sample;
@@ -154,6 +166,48 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
 
   const locked = store.state.dataBlocked && !sample;
   const limit = budgetFor(active.prefs, month);
+
+  // ---- Game layer (lib/game.ts): derived from the records; only "month logged" marks are stored, in prefs ----
+  const gameStreak = useMemo(() => monthStreak(entries, now), [entries, now]);
+  const closed = closedMonths(active.prefs);
+  const report = pendingReport(entries, active.prefs, now);
+  // Coins come from real saved data only (the sample never pays), into KakiHome's one wallet.
+  const realEntries = store.state.data.entries;
+  const realPrefs = store.state.prefs;
+  const budgetEarned = useMemo(() => coinsEarned(realEntries, realPrefs, now), [realEntries, realPrefs, now]);
+  const coins = useMemo(() => walletCoins(budgetEarned), [budgetEarned]);
+  const prevEarned = useRef(budgetEarned);
+  useEffect(() => {
+    const gained = budgetEarned - prevEarned.current;
+    prevEarned.current = budgetEarned;
+    if (gained <= 0) return;
+    setCoinPop({ id: Date.now(), n: gained });
+    playSfx('coin', 0.1);
+  }, [budgetEarned]);
+  useEffect(() => {
+    if (!coinPop) return;
+    const t = window.setTimeout(() => setCoinPop(null), 1300);
+    return () => window.clearTimeout(t);
+  }, [coinPop]);
+
+  // Quests follow the month on Home (a future month shows this month's).
+  const questMonth = month > currentMonth ? currentMonth : month;
+  const questList = useMemo(() => monthQuests(entries, active.prefs, questMonth, now), [entries, active.prefs, questMonth, now]);
+  const questsDone = questList.filter((q) => q.done).length;
+
+  const openGame = (m: string) => {
+    setGameMonth(m);
+    setGameOpen(true);
+    if (m === report) dispatch(actions.setPrefs({ gameSeen: m }));
+  };
+  const closeMonth = (m: string) => {
+    if (closed.includes(m)) return;
+    dispatch(actions.setPrefs({ gameClosed: [...closed, m] }));
+    setConfetti(Date.now());
+    const name = monthName(m, true).split(' ')[0];
+    const paid = sample ? '' : `+${CLOSE_COINS} coins. `;
+    notify(`${name} logged ✅`, paid + (m === currentMonth ? `Your report comes when ${name} ends.` : 'Nice and tidy.') + suffix);
+  };
 
   // The monthly limit is a preference: on this device only (never the Sheet), and in memory only in sample mode.
   const saveLimit = (amount: number, asDefault: boolean) => {
@@ -432,12 +486,19 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
       </header>
 
       <nav className="game-nav budget-nav" aria-label="KakiBudget pages">
-        {PAGES.map((p) => (
+        {PAGES.map((p) => [
+          p.id === 'more' && (
+            <button key="quests" className="nav-btn" onClick={() => setQuestsOpen(true)} aria-haspopup="dialog" aria-label={`Quests, ${questsDone} of ${questList.length} done`}>
+              <span className="nav-ico" aria-hidden="true">📜</span>
+              <span className="nav-label">Quests</span>
+              <span className="nav-badge" aria-hidden="true">{questsDone}/{questList.length}</span>
+            </button>
+          ),
           <button key={p.id} className={`nav-btn${page === p.id ? ' on' : ''}`} aria-current={page === p.id ? 'page' : undefined} onClick={() => goPage(p.id)}>
             <span className="nav-ico" aria-hidden="true">{p.icon}</span>
             <span className="nav-label">{p.label}</span>
-          </button>
-        ))}
+          </button>,
+        ])}
       </nav>
 
       <main className="budget-main">
@@ -455,7 +516,11 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
           <span>{syncLine}</span>
         </button>}
         {page === 'home' ? (
-          <HomeView entries={entries} prefs={{ ...active.prefs, hideAmounts }} month={month} now={now} onMonth={setMonth} onEdit={openEdit} onAdd={openAdd} onSeeAll={() => setPage('activity')} onPlan={() => setLimitOpen(true)} />
+          <HomeView
+            entries={entries} prefs={{ ...active.prefs, hideAmounts }} month={month} now={now} onMonth={setMonth} onEdit={openEdit} onAdd={openAdd}
+            onSeeAll={() => setPage('activity')} onPlan={() => setLimitOpen(true)}
+            game={{ report, onOpen: openGame }}
+          />
         ) : page === 'activity' ? (
           <ActivityView entries={entries} month={month} now={now} currentMonth={currentMonth} filters={filters} onFilters={setFilters} onMonth={setMonth} onEdit={openEdit} onAdd={openAdd} />
         ) : page === 'plan' ? (
@@ -495,6 +560,9 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
         </div>
       )}
 
+      {coinPop && <span className="g-coinpop" key={coinPop.id} aria-hidden="true">+{coinPop.n} 🪙</span>}
+      <Confetti fire={animate ? confetti : 0} />
+
       <section className="quick budget-quick">
         <button className="cup cup-custom budget-add" onClick={openAdd} aria-haspopup="dialog" disabled={store.state.dataBlocked && !sample}>
           <span className="plus" aria-hidden="true">＋</span>
@@ -523,6 +591,22 @@ export default function BudgetHome({ onPick, swapped, waterSummary }: Props) {
       <QrViewSheet open={qrSheet === 'view'} onClose={() => setQrSheet(null)} code={qrCode} onSave={(q) => { void saveQrImageNow(q); }} onLog={logOrder} onEdit={(q) => showQrForm(q.id)} />
       <QrFormSheet open={qrSheet === 'form'} onClose={() => setQrSheet(null)} code={qrCode} onSave={saveQr} onDelete={askDeleteQr} />
       <ConfirmSheet open={confirmOpen} confirm={confirm} onClose={() => setConfirmOpen(false)} />
+      <PanelSheet open={questsOpen} onClose={() => setQuestsOpen(false)} label="Quests">
+        <QuestsCard
+          month={questMonth}
+          quests={questList}
+          streak={gameStreak}
+          coins={coins}
+          current={questMonth === currentMonth}
+          daysLeft={daysInMonth(questMonth) - now.getDate()}
+          closed={closed.includes(questMonth)}
+          canClose={questList[0].done}
+          onClose={() => closeMonth(questMonth)}
+          onPlan={() => { setQuestsOpen(false); setLimitOpen(true); }}
+          onMap={() => { setQuestsOpen(false); openGame(questMonth); }}
+        />
+      </PanelSheet>
+      <GameSheet open={gameOpen} onClose={() => setGameOpen(false)} entries={entries} prefs={active.prefs} month={gameMonth} now={now} onMonth={setGameMonth} />
     </div>
   );
 }
